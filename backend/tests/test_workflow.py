@@ -244,6 +244,18 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("snippet", citations[0])
         self.assertTrue(citations[0]["snippet"])
 
+    def test_off_topic_question_returns_no_citations_without_provider(self):
+        guest = self.client.post("/api/guest/sessions").json()
+        sent = self.client.post(
+            f"/api/guest/sessions/{guest['id']}/messages",
+            headers={"X-Guest-Token": guest["token"]},
+            json={"content": "Quelle est la capitale de l'Australie ?"},
+        )
+        self.assertEqual(sent.status_code, 201, sent.text)
+        assistant = sent.json()["assistant_message"]
+        self.assertEqual(assistant["citations"], [])
+        self.assertIn("find an official source", assistant["content"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -95,6 +95,25 @@ Set these in `backend\.env` only when you have chosen and configured the provide
 
 When SMTP is not configured, notification events are stored in the candidate workspace and marked `not_configured`; they are not reported as sent. Appointment times are manually proposed and confirmed by the candidate; no external calendar is connected. The evaluation endpoint `/api/admin/evaluations` is an admin-triggered smoke test, not proof of answer quality or dialect competence. Provider comparisons send six fixed prompts per configured model and may incur charges. Without an embedding provider, retrieval uses lexical overlap over the available text instead of treating hashed demo vectors as semantic embeddings.
 
+### Local Ollama on CPU
+
+Ollama can serve both chat and embeddings without a cloud key. Pull a multilingual embedder and a non-reasoning chat model, then point the backend at it:
+
+```powershell
+ollama pull bge-m3
+ollama pull qwen2.5:3b
+```
+
+```text
+OPENAI_BASE_URL=http://127.0.0.1:11434/v1
+OPENAI_API_KEY=ollama
+CHAT_MODEL=qwen2.5:3b
+EMBEDDING_MODEL=bge-m3
+EMBEDDING_DIMENSIONS=1024
+```
+
+When the configured endpoint is Ollama, the backend uses Ollama's native `/api/chat` with thinking disabled, so reasoning models do not leak chain-of-thought into answers; other OpenAI-compatible providers keep using `/v1/chat/completions`. Rebuild the database after changing the embedding model or dimensions. On a CPU-only machine, expect roughly 30–45 seconds per composed answer.
+
 ## Roles and human review
 
 - Candidates control their own profile and see their own conversations, pre-registration, questionnaires, appointments, and notifications.

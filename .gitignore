@@ -12,3 +12,5 @@ __pycache__/
 Projet_IAG_p3_26_27.pdf
 dist/
 coverage/
+*.db.bak-*
+.playwright-mcp/
