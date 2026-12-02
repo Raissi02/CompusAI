@@ -267,7 +267,12 @@ async def search_chunk_hits(
     institutions: set[str] | None = None,
     limit: int = 4,
 ) -> list[ChunkHit]:
-    statement = select(DocumentChunk).options(joinedload(DocumentChunk.document))
+    statement = (
+        select(DocumentChunk)
+        .join(DocumentChunk.document)
+        .options(joinedload(DocumentChunk.document))
+        .where(KnowledgeDocument.status == "published")
+    )
     if institutions:
         statement = statement.where(DocumentChunk.institution.in_(institutions))
     vector = await embed(query)
@@ -365,7 +370,7 @@ async def search_documents(
 async def _legacy_search_documents(
     db: Session, query: str, institutions: set[str] | None = None, limit: int = 4
 ) -> list[KnowledgeDocument]:
-    statement = select(KnowledgeDocument)
+    statement = select(KnowledgeDocument).where(KnowledgeDocument.status == "published")
     if institutions:
         statement = statement.where(KnowledgeDocument.institution.in_(institutions))
     vector = await embed(query)

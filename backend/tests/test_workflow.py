@@ -256,6 +256,72 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(assistant["citations"], [])
         self.assertIn("find an official source", assistant["content"])
 
+    def test_document_publication_gates_retrieval_and_tracks_versions(self):
+        headers = {"Authorization": f"Bearer {self.admin_token}"}
+        content = (
+            "Dossier TestGate2026. Le programme TestGate2026 porte sur la physique "
+            "quantique appliquee. Les frais du programme TestGate2026 sont de 1234 dinars. "
+        ) * 3
+        created = self.client.post(
+            "/api/admin/documents",
+            headers=headers,
+            json={
+                "title": "TestGate2026 reference",
+                "institution": "IIT",
+                "content": content,
+                "category": "test",
+                "status": "draft",
+                "is_sample": False,
+            },
+        )
+        self.assertEqual(created.status_code, 201, created.text)
+        document_id = created.json()["id"]
+        self.assertEqual(created.json()["version"], 1)
+
+        question = "TestGate2026 physique quantique appliquee frais"
+
+        def ask():
+            guest = self.client.post("/api/guest/sessions").json()
+            sent = self.client.post(
+                f"/api/guest/sessions/{guest['id']}/messages",
+                headers={"X-Guest-Token": guest["token"]},
+                json={"content": question},
+            )
+            self.assertEqual(sent.status_code, 201, sent.text)
+            return [c["title"] for c in sent.json()["assistant_message"]["citations"]]
+
+        self.assertNotIn("TestGate2026 reference", ask())
+
+        published = self.client.post(
+            f"/api/admin/documents/{document_id}/publish", headers=headers
+        )
+        self.assertEqual(published.status_code, 200, published.text)
+        self.assertIn("TestGate2026 reference", ask())
+
+        updated = self.client.put(
+            f"/api/admin/documents/{document_id}",
+            headers=headers,
+            json={
+                "title": "TestGate2026 reference",
+                "institution": "IIT",
+                "content": content + " Mise a jour de la deuxieme version.",
+                "category": "test",
+                "status": "published",
+                "is_sample": False,
+            },
+        )
+        self.assertEqual(updated.status_code, 200, updated.text)
+        self.assertEqual(updated.json()["version"], 2)
+
+        jobs = self.client.get("/api/admin/documents/jobs", headers=headers)
+        self.assertEqual(jobs.status_code, 200, jobs.text)
+        actions = [
+            job["action"] for job in jobs.json() if job["document_id"] == document_id
+        ]
+        self.assertIn("create", actions)
+        self.assertIn("publish", actions)
+        self.assertIn("update", actions)
+
 
 if __name__ == "__main__":
     unittest.main()

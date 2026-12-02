@@ -24,6 +24,8 @@ from app.models import (
     Appointment,
     CandidateProfile,
     Conversation,
+    DocumentSyncJob,
+    DocumentVersion,
     GuestSession,
     KnowledgeDocument,
     Message,
@@ -335,6 +337,8 @@ def serialize_program(program: Program) -> dict[str, Any]:
         "source_url": program.source_url,
         "is_sample": program.is_sample,
         "is_active": program.is_active,
+        "status": program.status,
+        "valid_until": program.valid_until,
         "updated_at": program.updated_at,
     }
 
@@ -527,6 +531,8 @@ def list_programs(
     db: Db, user: Annotated[User, Depends(current_user)]
 ) -> list[dict[str, Any]]:
     statement = select(Program)
+    if user.role != "admin":
+        statement = statement.where(Program.status == "published")
     if user.role == "candidate":
         statement = statement.where(Program.is_active.is_(True))
     if user.role == "academic_iit":
@@ -1416,7 +1422,14 @@ def admin_documents(
             "content": document.content,
             "source_url": document.source_url,
             "is_sample": document.is_sample,
+            "category": document.category,
+            "program_id": document.program_id,
+            "version": document.version,
+            "status": document.status,
+            "published_at": document.published_at,
+            "valid_until": document.valid_until,
             "chunks": len(document.chunks),
+            "versions": len(document.versions),
             "updated_at": document.updated_at,
         }
         for document in documents
@@ -1456,6 +1469,16 @@ def delete_knowledge_document(
     document = db.get(KnowledgeDocument, document_id)
     if document is None:
         raise HTTPException(status_code=404, detail="Knowledge document not found.")
+    db.add(
+        DocumentSyncJob(
+            document_id=None,
+            object_title=document.title,
+            action="delete",
+            status="done",
+            chunks=len(document.chunks),
+            updated_at=utc_now(),
+        )
+    )
     db.delete(document)
     db.commit()
     logger.info("Administrator %s deleted knowledge document %s.", admin.id, document_id)
@@ -1473,19 +1496,41 @@ async def add_knowledge_document(
     except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as error:
         logger.exception("Could not embed knowledge document.")
         raise HTTPException(status_code=502, detail=f"Could not index document: {error}") from error
+    data = payload.model_dump()
+    data["published_at"] = utc_now() if payload.status == "published" else None
     document = KnowledgeDocument(
-        **payload.model_dump(),
+        **data,
         embedding=vector,
         updated_at=utc_now(),
     )
     db.add(document)
     db.flush()
     try:
-        await ensure_document_chunks(db, document)
+        chunk_count = await ensure_document_chunks(db, document)
     except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as error:
         logger.exception("Could not chunk knowledge document.")
         db.rollback()
         raise HTTPException(status_code=502, detail=f"Could not index document: {error}") from error
+    db.add(
+        DocumentVersion(
+            document_id=document.id,
+            version=document.version,
+            title=document.title,
+            content=document.content,
+            source_url=document.source_url,
+            created_by=admin.id,
+        )
+    )
+    db.add(
+        DocumentSyncJob(
+            document_id=document.id,
+            object_title=document.title,
+            action="create",
+            status="done",
+            chunks=chunk_count,
+            updated_at=utc_now(),
+        )
+    )
     db.commit()
     db.refresh(document)
     logger.info("Administrator %s indexed knowledge document %s.", admin.id, document.id)
@@ -1494,8 +1539,184 @@ async def add_knowledge_document(
         "title": document.title,
         "institution": document.institution,
         "is_sample": document.is_sample,
-        "chunks": len(document.chunks),
+        "category": document.category,
+        "program_id": document.program_id,
+        "version": document.version,
+        "status": document.status,
+        "published_at": document.published_at,
+        "valid_until": document.valid_until,
+        "chunks": chunk_count,
     }
+
+
+def _serialize_document_job(job: DocumentSyncJob) -> dict[str, Any]:
+    return {
+        "id": job.id,
+        "document_id": job.document_id,
+        "object_title": job.object_title,
+        "action": job.action,
+        "status": job.status,
+        "attempts": job.attempts,
+        "chunks": job.chunks,
+        "error": job.error,
+        "created_at": job.created_at,
+        "updated_at": job.updated_at,
+    }
+
+
+@app.put("/api/admin/documents/{document_id}")
+async def update_knowledge_document(
+    document_id: int,
+    payload: DocumentInput,
+    db: Db,
+    admin: Annotated[User, Depends(require_roles("admin"))],
+) -> dict[str, Any]:
+    document = db.get(KnowledgeDocument, document_id)
+    if document is None:
+        raise HTTPException(status_code=404, detail="Knowledge document not found.")
+    try:
+        vector = await embed(f"{payload.title}\n{payload.content}")
+    except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as error:
+        logger.exception("Could not embed knowledge document.")
+        raise HTTPException(status_code=502, detail=f"Could not index document: {error}") from error
+    was_published = document.published_at is not None
+    for key, value in payload.model_dump().items():
+        setattr(document, key, value)
+    document.version = (document.version or 1) + 1
+    document.embedding = vector
+    document.updated_at = utc_now()
+    if payload.status == "published" and not was_published:
+        document.published_at = utc_now()
+    try:
+        chunk_count = await ensure_document_chunks(db, document)
+    except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as error:
+        logger.exception("Could not chunk knowledge document.")
+        db.rollback()
+        raise HTTPException(status_code=502, detail=f"Could not index document: {error}") from error
+    db.add(
+        DocumentVersion(
+            document_id=document.id,
+            version=document.version,
+            title=document.title,
+            content=document.content,
+            source_url=document.source_url,
+            created_by=admin.id,
+        )
+    )
+    db.add(
+        DocumentSyncJob(
+            document_id=document.id,
+            object_title=document.title,
+            action="update",
+            status="done",
+            chunks=chunk_count,
+            updated_at=utc_now(),
+        )
+    )
+    db.commit()
+    db.refresh(document)
+    logger.info(
+        "Administrator %s updated knowledge document %s to version %s.",
+        admin.id,
+        document.id,
+        document.version,
+    )
+    return {
+        "id": document.id,
+        "title": document.title,
+        "version": document.version,
+        "status": document.status,
+        "chunks": chunk_count,
+    }
+
+
+@app.post("/api/admin/documents/{document_id}/publish")
+def publish_knowledge_document(
+    document_id: int,
+    db: Db,
+    admin: Annotated[User, Depends(require_roles("admin"))],
+) -> dict[str, Any]:
+    del admin
+    document = db.get(KnowledgeDocument, document_id)
+    if document is None:
+        raise HTTPException(status_code=404, detail="Knowledge document not found.")
+    document.status = "published"
+    if document.published_at is None:
+        document.published_at = utc_now()
+    document.updated_at = utc_now()
+    db.add(
+        DocumentSyncJob(
+            document_id=document.id,
+            object_title=document.title,
+            action="publish",
+            status="done",
+            chunks=len(document.chunks),
+            updated_at=utc_now(),
+        )
+    )
+    db.commit()
+    db.refresh(document)
+    return {
+        "id": document.id,
+        "status": document.status,
+        "published_at": document.published_at,
+        "version": document.version,
+    }
+
+
+@app.get("/api/admin/documents/jobs")
+def list_document_sync_jobs(
+    db: Db,
+    admin: Annotated[User, Depends(require_roles("admin"))],
+) -> list[dict[str, Any]]:
+    del admin
+    jobs = db.scalars(
+        select(DocumentSyncJob).order_by(DocumentSyncJob.created_at.desc()).limit(100)
+    )
+    return [_serialize_document_job(job) for job in jobs]
+
+
+@app.post("/api/admin/documents/jobs/{job_id}/retry")
+async def retry_document_sync_job(
+    job_id: int,
+    db: Db,
+    admin: Annotated[User, Depends(require_roles("admin"))],
+) -> dict[str, Any]:
+    job = db.get(DocumentSyncJob, job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Sync job not found.")
+    job.attempts = (job.attempts or 0) + 1
+    job.status = "running"
+    job.updated_at = utc_now()
+    db.commit()
+    try:
+        document = db.get(KnowledgeDocument, job.document_id) if job.document_id else None
+        if document is None:
+            raise ValueError("The source document no longer exists.")
+        document.embedding = await embed(f"{document.title}\n{document.content}")
+        chunk_count = await ensure_document_chunks(db, document)
+        document.updated_at = utc_now()
+        job.status = "done"
+        job.chunks = chunk_count
+        job.error = ""
+    except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as error:
+        logger.exception("Could not retry document sync job %s.", job_id)
+        db.rollback()
+        job = db.get(DocumentSyncJob, job_id)
+        if job is not None:
+            job.status = "failed"
+            job.error = str(error)
+            job.updated_at = utc_now()
+    db.commit()
+    if job is not None:
+        db.refresh(job)
+    logger.info(
+        "Administrator %s retried document sync job %s (%s).",
+        admin.id,
+        job_id,
+        job.status if job is not None else "missing",
+    )
+    return _serialize_document_job(job) if job is not None else {"id": job_id, "status": "failed"}
 
 
 @app.post("/api/admin/evaluations")

@@ -63,6 +63,10 @@ class Program(Base):
     source_url: Mapped[Optional[str]] = mapped_column(String(1000), nullable=True)
     is_sample: Mapped[bool] = mapped_column(Boolean, default=True)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    status: Mapped[str] = mapped_column(
+        String(24), default="published", server_default="published", index=True
+    )
+    valid_until: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
 
 
@@ -147,10 +151,26 @@ class KnowledgeDocument(Base):
     content: Mapped[str] = mapped_column(Text)
     source_url: Mapped[Optional[str]] = mapped_column(String(1000), nullable=True)
     is_sample: Mapped[bool] = mapped_column(Boolean, default=True)
+    category: Mapped[str] = mapped_column(String(80), default="", server_default="")
+    program_id: Mapped[Optional[int]] = mapped_column(
+        ForeignKey("programs.id", ondelete="SET NULL"), nullable=True
+    )
+    version: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
+    status: Mapped[str] = mapped_column(
+        String(24), default="published", server_default="published", index=True
+    )
+    published_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    valid_until: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     embedding: Mapped[List[float]] = mapped_column(Embedding())
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
     chunks: Mapped[List["DocumentChunk"]] = relationship(
         back_populates="document", cascade="all, delete-orphan", order_by="DocumentChunk.ordinal"
+    )
+    versions: Mapped[List["DocumentVersion"]] = relationship(
+        back_populates="document", cascade="all, delete-orphan", order_by="DocumentVersion.version"
+    )
+    sync_jobs: Mapped[List["DocumentSyncJob"]] = relationship(
+        back_populates="document", cascade="all, delete-orphan"
     )
 
 
@@ -168,6 +188,48 @@ class DocumentChunk(Base):
     institution: Mapped[str] = mapped_column(String(16), index=True)
     embedding: Mapped[List[float]] = mapped_column(Embedding())
     document: Mapped[KnowledgeDocument] = relationship(back_populates="chunks")
+
+
+class DocumentVersion(Base):
+    __tablename__ = "document_versions"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    document_id: Mapped[int] = mapped_column(
+        ForeignKey("knowledge_documents.id", ondelete="CASCADE"), index=True
+    )
+    version: Mapped[int] = mapped_column(Integer)
+    title: Mapped[str] = mapped_column(String(240))
+    content: Mapped[str] = mapped_column(Text)
+    source_url: Mapped[Optional[str]] = mapped_column(String(1000), nullable=True)
+    created_by: Mapped[Optional[int]] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+
+    document: Mapped[KnowledgeDocument] = relationship(back_populates="versions")
+
+
+class DocumentSyncJob(Base):
+    __tablename__ = "document_sync_jobs"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    document_id: Mapped[Optional[int]] = mapped_column(
+        ForeignKey("knowledge_documents.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    object_title: Mapped[str] = mapped_column(String(240), default="", server_default="")
+    action: Mapped[str] = mapped_column(String(24), default="index")
+    status: Mapped[str] = mapped_column(
+        String(24), default="pending", server_default="pending", index=True
+    )
+    attempts: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    chunks: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    error: Mapped[str] = mapped_column(Text, default="", server_default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, onupdate=utc_now
+    )
+
+    document: Mapped[Optional[KnowledgeDocument]] = relationship(back_populates="sync_jobs")
 
 
 class PreRegistration(Base):

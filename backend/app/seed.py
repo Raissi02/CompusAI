@@ -3,7 +3,7 @@ import os
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.models import KnowledgeDocument, Program, User
+from app.models import DocumentVersion, KnowledgeDocument, Program, User, utc_now
 from app.rag import embed, ensure_document_chunks
 from app.security import hash_password
 
@@ -799,6 +799,8 @@ async def seed_demo_data(db: Session) -> None:
             db.add(
                 KnowledgeDocument(
                     **item,
+                    status="published",
+                    published_at=utc_now(),
                     embedding=await embed(f'{item["title"]} {item["content"]}'),
                 )
             )
@@ -807,6 +809,16 @@ async def seed_demo_data(db: Session) -> None:
     for document in db.scalars(select(KnowledgeDocument)):
         if not document.chunks:
             await ensure_document_chunks(db, document)
+        if not document.versions:
+            db.add(
+                DocumentVersion(
+                    document_id=document.id,
+                    version=document.version,
+                    title=document.title,
+                    content=document.content,
+                    source_url=document.source_url,
+                )
+            )
 
     demo_password = os.getenv("DEMO_PASSWORD", "CampusDemo2026!")
     for email, name, role, institution in DEMO_ACCOUNTS:

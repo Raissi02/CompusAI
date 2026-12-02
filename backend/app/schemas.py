@@ -52,6 +52,8 @@ class ProgramInput(BaseModel):
     source_url: str | None = Field(default=None, max_length=1000)
     is_sample: bool = True
     is_active: bool = True
+    status: Literal["draft", "published", "archived"] = "published"
+    valid_until: datetime | None = None
 
 
 class MessageInput(BaseModel):
@@ -104,6 +106,8 @@ class ProgramResponse(BaseModel):
     source_url: str | None
     is_sample: bool
     is_active: bool
+    status: str
+    valid_until: datetime | None
 
 
 class DocumentInput(BaseModel):
@@ -112,6 +116,10 @@ class DocumentInput(BaseModel):
     content: str = Field(min_length=40, max_length=30000)
     source_url: str | None = Field(default=None, max_length=1000)
     is_sample: bool = False
+    category: str = Field(default="", max_length=80)
+    program_id: int | None = None
+    status: Literal["draft", "published", "archived"] = "published"
+    valid_until: datetime | None = None
 
 
 class ConversationCreate(BaseModel):
