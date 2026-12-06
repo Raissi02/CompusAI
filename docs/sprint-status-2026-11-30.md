@@ -221,8 +221,10 @@ It does not imply production readiness or institutional approval.
 
 ### Validation and release caveats
 
-- The latest backend workflow run passed **33 tests** using the default
+- The latest backend workflow run passed **34 tests** using the default
   isolated SQLite test setup; `npm run typecheck` passed.
+- A follow-up live local-Ollama smoke test verified candidate chat and recap
+  generation against isolated SQLite; it is not a model-quality evaluation.
 - The configured PostgreSQL database was upgraded to
   `0009_equivalence_dossiers` and reports that revision as head. The full
   workflow suite was not run against PostgreSQL for this change.

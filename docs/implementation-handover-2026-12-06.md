@@ -109,6 +109,11 @@ request behavior, and architecture boundaries.
 - Recap parsing accepts the first schema-valid JSON object in a model response
   and logs when extra text surrounds it, avoiding failures on trailing model
   output while retaining the 2000-character field validation.
+- Native Ollama chat requests explicitly disable streaming because this backend
+  decodes one JSON response rather than newline-delimited streaming output.
+- A follow-up live retest with local Qwen 2.5 3B and bge-m3 verified a grounded
+  chat reply and recap generation in an isolated SQLite database. This confirms
+  the flow works, not the model's overall quality.
 
 ## Database and migrations
 
@@ -139,9 +144,10 @@ documentation or source control.
 
 ## Validation evidence
 
-- Latest backend workflow suite: **33 passing tests** with the default isolated
+- Latest backend workflow suite: **34 passing tests** with the default isolated
   SQLite test setup, including equivalence review and SA-76 recap authorization,
-  no-write preview, revalidation, and trailing-response parsing coverage.
+  no-write preview, revalidation, trailing-response parsing, and Ollama
+  non-streaming request coverage.
 - Latest frontend typecheck: `npm run typecheck` passed.
 - `npm run build` passed in an isolated frontend source copy using a fresh
   dependency install; the active project's `.next` directory was not touched.

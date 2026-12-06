@@ -378,6 +378,7 @@ async def _request_model(
         )
     if ollama:
         native_base = base_url[:-3] if base_url.endswith("/v1") else base_url
+        body["stream"] = False
         body["think"] = False
         body["options"] = {"temperature": 0.2, "num_predict": 500}
         response = await client.post(f"{native_base}/api/chat", json=body)

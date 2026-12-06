@@ -29,6 +29,7 @@ os.environ.pop("OPENAI_API_KEY", None)
 from app.agent import (
     AgentPolicySettings,
     _execute_tool,
+    _request_model,
     _tools_for_policy,
     answer_with_agent_tools,
     create_preregistration_recap,
@@ -617,6 +618,34 @@ class WorkflowTests(unittest.TestCase):
         recap_input = json.loads(request.args[1][1]["content"])
         self.assertEqual(recap_input["candidate_messages"], candidate_messages[-8:])
         self.assertEqual(recap_input["programme_title"], "Software Engineering")
+
+    def test_ollama_chat_requests_disable_streaming(self):
+        response_body = {
+            "message": {"role": "assistant", "content": '{"notes":"Test recap."}'}
+        }
+        client = AsyncMock()
+        client.post.return_value = httpx.Response(
+            200,
+            json=response_body,
+            request=httpx.Request("POST", "http://127.0.0.1:11434/api/chat"),
+        )
+
+        result = asyncio.run(
+            _request_model(
+                client,
+                [{"role": "user", "content": "Prepare a recap."}],
+                "qwen2.5:3b",
+                "http://127.0.0.1:11434/v1",
+                True,
+                None,
+                response_format={"type": "json_object"},
+            )
+        )
+
+        self.assertEqual(result, response_body)
+        request = client.post.await_args
+        self.assertEqual(request.args[0], "http://127.0.0.1:11434/api/chat")
+        self.assertFalse(request.kwargs["json"]["stream"])
 
     def test_preregistration_recap_ignores_trailing_model_output_after_valid_json(self):
         response = {

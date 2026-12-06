@@ -14,9 +14,10 @@ pre-registration recaps. Candidates must review and explicitly save drafts;
 submission remains a separate consent-gated action. The model has no workflow
 write tools.
 
-The recap parser now validates the first JSON object returned by the provider
-and logs any surrounding output, so trailing model text does not break recap
-generation.
+Ollama native chat requests now disable streaming because the backend expects
+one JSON response, not newline-delimited streaming output. The recap parser
+also validates the first JSON object and logs surrounding output, so trailing
+model text does not break recap generation.
 
 This is **not a production-complete release**. SA-76 remains partial, several
 backlog requirements are still missing, and institution-approved acceptance
@@ -24,18 +25,21 @@ and broader security reviews are outstanding.
 
 ## Verification completed
 
-- Backend workflow suite: **33 tests passed**, including a regression test for
-  extra output following a valid recap JSON object.
+- Backend workflow suite: **34 tests passed**, including regression tests for
+  Ollama non-streaming requests and extra output following a valid recap JSON
+  object.
 - Frontend typecheck: `npm run typecheck` passed.
 - Production frontend build: `npm run build` passed in an isolated source copy
   with freshly installed dependencies; the active app output was not touched.
 - Focused browser acceptance against that build and an isolated SQLite backend
   verified recap review, private-draft saving, appointment confirmation, and
   appointment decline. The isolated test records were removed afterward.
-- The browser run used the deterministic no-provider fallback. It does not
-  verify live LLM output, local-model quality, or live function calling.
+- The earlier browser acceptance used the deterministic no-provider fallback.
+  A follow-up live smoke test with local Qwen 2.5 3B and bge-m3 verified
+  candidate chat and recap generation using isolated SQLite. This is not a
+  model-quality evaluation; live function calling remains unverified.
 - PostgreSQL/pgvector compatibility and migrations through
-  `0009_equivalence_dossiers` were verified. The latest 32-test workflow suite
+  `0009_equivalence_dossiers` were verified. The latest 34-test workflow suite
   was not rerun against PostgreSQL.
 - Visiora SA-76 was moved to **In review**. The task view exposed no proof
   submission control; the evidence is documented here and in the implementation
