@@ -22,28 +22,62 @@ Official study data, admission decisions, and appointment availability are not i
 
 ## Run locally on Windows
 
-Use Python 3.8+ and Node.js 20+. Run these commands from the workspace root.
+Use Python 3.8+ and Node.js 20+. Open two PowerShell terminals at the repository
+root. The setup commands are safe to rerun: they create local environment files
+only when missing.
 
-1. Install frontend packages and start Next.js:
+### One-time setup
 
-   ```powershell
-   npm install
-   Copy-Item .env.local.example .env.local
-   npm run dev
-   ```
+```powershell
+npm install
+if (-not (Test-Path .env.local)) { Copy-Item .env.local.example .env.local }
+if (-not (Test-Path backend\.env)) { Copy-Item backend\.env.example backend\.env }
+if (-not (Test-Path backend\.venv)) { python -m venv backend\.venv }
+.\backend\.venv\Scripts\python.exe -m pip install -r backend\requirements.txt
+```
 
-2. In a second terminal, set up and start FastAPI:
+Review `backend\.env` before launch; the example uses the local SQLite database.
+Do not copy the example over an existing `.env` or use a production database for
+a demo.
 
-   ```powershell
-   python -m venv .venv
-   .\.venv\Scripts\Activate.ps1
-   python -m pip install -r backend\requirements.txt
-   Copy-Item backend\.env.example backend\.env
-   Set-Location backend
-   uvicorn app.main:app --reload --env-file .env
-   ```
+### Start the app
 
-3. Open `http://localhost:3000`. Interactive API documentation is at `http://127.0.0.1:8000/docs`.
+In terminal 1, start the frontend from the repository root:
+
+```powershell
+npm run dev
+```
+
+In terminal 2, start the backend:
+
+```powershell
+Set-Location backend
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --reload --env-file .env
+```
+
+Open `http://localhost:3000`. Interactive API documentation is at
+`http://127.0.0.1:8000/docs`. Stop each server with `Ctrl+C` in its terminal.
+
+### Optional: use local Ollama models
+
+Ensure Ollama is running (on Windows, start the Ollama app; if it is not already
+running, use `ollama serve` in a separate terminal). Pull the models once:
+
+```powershell
+ollama pull bge-m3
+ollama pull qwen2.5:3b
+```
+
+To use Ollama for chat and embeddings, run these commands in terminal 2 before
+the backend startup command above:
+
+```powershell
+$env:OPENAI_BASE_URL = "http://127.0.0.1:11434/v1"
+$env:OPENAI_API_KEY = "ollama"
+$env:CHAT_MODEL = "qwen2.5:3b"
+$env:EMBEDDING_MODEL = "bge-m3"
+$env:EMBEDDING_DIMENSIONS = "1024"
+```
 
 The default development database is `backend\smartcampus.db`. The app creates its local schema and seeds IIT/ISB programme and knowledge-source records transcribed from the institutions' public pages (plus one clearly labelled non-official fee estimate). A new candidate can register in the app. Development-only staff accounts are seeded when `SEED_DEMO_DATA=true`:
 
