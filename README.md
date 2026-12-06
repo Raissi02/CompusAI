@@ -22,13 +22,16 @@ Official study data, admission decisions, and appointment availability are not i
 
 ## Run locally on Windows
 
-Use Python 3.8+ and Node.js 20+. Open two PowerShell terminals at the repository
-root. The setup commands are safe to rerun: they create local environment files
-only when missing.
+Use Python 3.8+ and Node.js 20+. These commands assume this checkout is at
+`D:\Testfarm\CompusAI`; replace that path if you cloned it elsewhere. Each block
+sets its own working directory, so it can be pasted into a new PowerShell tab.
+The setup commands are safe to rerun: they create local environment files only
+when missing.
 
 ### One-time setup
 
 ```powershell
+Set-Location 'D:\Testfarm\CompusAI'
 npm install
 if (-not (Test-Path .env.local)) { Copy-Item .env.local.example .env.local }
 if (-not (Test-Path backend\.env)) { Copy-Item backend\.env.example backend\.env }
@@ -45,13 +48,14 @@ a demo.
 In terminal 1, start the frontend from the repository root:
 
 ```powershell
+Set-Location 'D:\Testfarm\CompusAI'
 npm run dev
 ```
 
 In terminal 2, start the backend:
 
 ```powershell
-Set-Location backend
+Set-Location 'D:\Testfarm\CompusAI\backend'
 .\.venv\Scripts\python.exe -m uvicorn app.main:app --reload --env-file .env
 ```
 
@@ -72,6 +76,7 @@ To use Ollama for chat and embeddings, run these commands in terminal 2 before
 the backend startup command above:
 
 ```powershell
+Set-Location 'D:\Testfarm\CompusAI\backend'
 $env:OPENAI_BASE_URL = "http://127.0.0.1:11434/v1"
 $env:OPENAI_API_KEY = "ollama"
 $env:CHAT_MODEL = "qwen2.5:3b"
