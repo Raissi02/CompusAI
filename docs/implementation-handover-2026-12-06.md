@@ -197,3 +197,5 @@ documentation or source control.
 - [patch-notes-2026-11-23.md](patch-notes-2026-11-23.md) and
   [patch-notes-2026-11-28.md](patch-notes-2026-11-28.md) — earlier RAG/Ollama
   handovers.
+- [patch-notes-2026-12-06.md](patch-notes-2026-12-06.md) — current release
+  verification and remaining work.
