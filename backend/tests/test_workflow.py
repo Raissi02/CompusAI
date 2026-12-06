@@ -618,6 +618,42 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(recap_input["candidate_messages"], candidate_messages[-8:])
         self.assertEqual(recap_input["programme_title"], "Software Engineering")
 
+    def test_preregistration_recap_ignores_trailing_model_output_after_valid_json(self):
+        response = {
+            "choices": [
+                {
+                    "message": {
+                        "role": "assistant",
+                        "content": (
+                            json.dumps({"notes": "I want to study software engineering."})
+                            + "\n"
+                            + json.dumps({"notes": "Trailing duplicate."})
+                        ),
+                    }
+                }
+            ]
+        }
+        with (
+            patch("app.agent._provider_configured", return_value=True),
+            patch.dict(os.environ, {"CHAT_MODEL": "test-recap-model"}),
+            patch(
+                "app.agent._request_model",
+                new_callable=AsyncMock,
+                return_value=response,
+            ),
+            self.assertLogs("app.agent", level="WARNING") as captured_logs,
+        ):
+            recap = asyncio.run(
+                create_preregistration_recap(
+                    ["I want to study software engineering."],
+                    "Software Engineering",
+                    "en",
+                )
+            )
+
+        self.assertEqual(recap["notes"], "I want to study software engineering.")
+        self.assertIn("extra text", captured_logs.output[0])
+
     def test_candidate_can_preview_private_preregistration_recap_without_writing(self):
         _, candidate_headers = self.candidate_account()
         program = next(

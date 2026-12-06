@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 from copy import deepcopy
 from dataclasses import dataclass
@@ -24,6 +25,7 @@ from app.rag import (
 
 DEFAULT_ENABLED_TOOLS = frozenset({"search_programs", "search_official_sources"})
 DEFAULT_ALLOWED_INSTITUTIONS = frozenset({"IIT", "ISB"})
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -53,6 +55,24 @@ class PreregistrationRecap(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
     notes: str = Field(default="", max_length=2000)
+
+
+def _parse_preregistration_recap(content: str) -> PreregistrationRecap:
+    object_start = content.find("{")
+    if object_start == -1:
+        raise RuntimeError("The configured language model did not return a JSON recap.")
+    try:
+        payload, object_end = json.JSONDecoder().raw_decode(content, object_start)
+    except json.JSONDecodeError as error:
+        raise RuntimeError("The configured language model returned malformed recap JSON.") from error
+
+    recap = PreregistrationRecap.model_validate(payload)
+    if content[:object_start].strip() or content[object_end:].strip():
+        logger.warning(
+            "The language model returned extra text around its recap JSON; "
+            "using the first validated JSON object."
+        )
+    return recap
 
 
 _TOOLS = [
@@ -443,7 +463,7 @@ async def create_preregistration_recap(
     content = assistant_message.get("content")
     if not isinstance(content, str) or not content.strip():
         raise RuntimeError("The configured language model returned an empty recap.")
-    recap = PreregistrationRecap.model_validate_json(content)
+    recap = _parse_preregistration_recap(content)
     return {
         "summary": "Review this private draft before saving. It will not be sent to advisers.",
         "notes": recap.notes,

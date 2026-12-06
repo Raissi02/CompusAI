@@ -14,13 +14,18 @@ pre-registration recaps. Candidates must review and explicitly save drafts;
 submission remains a separate consent-gated action. The model has no workflow
 write tools.
 
+The recap parser now validates the first JSON object returned by the provider
+and logs any surrounding output, so trailing model text does not break recap
+generation.
+
 This is **not a production-complete release**. SA-76 remains partial, several
 backlog requirements are still missing, and institution-approved acceptance
 and broader security reviews are outstanding.
 
 ## Verification completed
 
-- Backend workflow suite: **32 tests passed**.
+- Backend workflow suite: **33 tests passed**, including a regression test for
+  extra output following a valid recap JSON object.
 - Frontend typecheck: `npm run typecheck` passed.
 - Production frontend build: `npm run build` passed in an isolated source copy
   with freshly installed dependencies; the active app output was not touched.

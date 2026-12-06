@@ -221,7 +221,7 @@ It does not imply production readiness or institutional approval.
 
 ### Validation and release caveats
 
-- The latest backend workflow run passed **32 tests** using the default
+- The latest backend workflow run passed **33 tests** using the default
   isolated SQLite test setup; `npm run typecheck` passed.
 - The configured PostgreSQL database was upgraded to
   `0009_equivalence_dossiers` and reports that revision as head. The full
