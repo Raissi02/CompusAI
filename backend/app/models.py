@@ -19,6 +19,7 @@ from sqlalchemy import (
     Table,
     Text,
     UniqueConstraint,
+    func,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from sqlalchemy.types import TypeDecorator
@@ -70,9 +71,39 @@ class User(Base):
     institution: Mapped[Optional[str]] = mapped_column(String(16), nullable=True)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+    window_started_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, server_default=func.now()
+    )
+    window_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
 
     profile: Mapped[Optional["CandidateProfile"]] = relationship(
         back_populates="user", cascade="all, delete-orphan", uselist=False
+    )
+
+
+class AgentPolicy(Base):
+    __tablename__ = "agent_policies"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    enabled_tools: Mapped[List[str]] = mapped_column(JSON, default=list)
+    allowed_institutions: Mapped[List[str]] = mapped_column(JSON, default=list)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+    updated_by_user_id: Mapped[Optional[int]] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+
+
+class AgentPolicyAuditEntry(Base):
+    __tablename__ = "agent_policy_audit"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    previous_enabled_tools: Mapped[List[str]] = mapped_column(JSON)
+    previous_allowed_institutions: Mapped[List[str]] = mapped_column(JSON)
+    enabled_tools: Mapped[List[str]] = mapped_column(JSON)
+    allowed_institutions: Mapped[List[str]] = mapped_column(JSON)
+    changed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+    changed_by_user_id: Mapped[Optional[int]] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )
 
 
@@ -370,6 +401,56 @@ class PreRegistration(Base):
     reviewed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
     program: Mapped[Program] = relationship()
+
+
+class EquivalenceDossier(Base):
+    __tablename__ = "equivalence_dossiers"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    program_id: Mapped[int] = mapped_column(ForeignKey("programs.id"), index=True)
+    previous_institution: Mapped[str] = mapped_column(String(160))
+    previous_qualification: Mapped[str] = mapped_column(String(160))
+    award_year: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
+    candidate_notes: Mapped[str] = mapped_column(Text, default="")
+    status: Mapped[str] = mapped_column(String(32), default="draft", index=True)
+    consent_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    submitted_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    reviewer_id: Mapped[Optional[int]] = mapped_column(ForeignKey("users.id"), nullable=True)
+    reviewer_notes: Mapped[str] = mapped_column(Text, default="")
+    reviewed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, onupdate=utc_now
+    )
+
+    candidate: Mapped[User] = relationship(foreign_keys=[user_id])
+    program: Mapped[Program] = relationship()
+    subjects: Mapped[List["EquivalenceDossierSubject"]] = relationship(
+        back_populates="dossier",
+        cascade="all, delete-orphan",
+        order_by="EquivalenceDossierSubject.id",
+    )
+
+
+class EquivalenceDossierSubject(Base):
+    __tablename__ = "equivalence_dossier_subjects"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    dossier_id: Mapped[int] = mapped_column(
+        ForeignKey("equivalence_dossiers.id", ondelete="CASCADE"), index=True
+    )
+    previous_subject: Mapped[str] = mapped_column(String(160))
+    description: Mapped[str] = mapped_column(Text, default="")
+    credits: Mapped[Optional[Decimal]] = mapped_column(Numeric(8, 2), nullable=True)
+    grade: Mapped[str] = mapped_column(String(80), default="")
+    matched_subject_id: Mapped[Optional[int]] = mapped_column(
+        ForeignKey("subjects.id", ondelete="SET NULL"), nullable=True
+    )
+    comparison_outcome: Mapped[str] = mapped_column(String(32), default="unreviewed")
+    reviewer_notes: Mapped[str] = mapped_column(Text, default="")
+
+    dossier: Mapped[EquivalenceDossier] = relationship(back_populates="subjects")
 
 
 class Quiz(Base):

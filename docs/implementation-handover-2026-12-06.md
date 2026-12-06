@@ -1,11 +1,12 @@
 # SmartCampus AI — Implementation Handover
 
 **Snapshot date:** 2026-12-06
-**Release branch:** `release/2026-12-06`
+**Working branch:** `feature/sa-67-agent-policy`
+**Release baseline:** `release/2026-12-06`
 
 This document records the project capabilities, changes, verification, and
-known gaps accumulated through this release branch. The historical patch notes
-remain useful snapshots; this is the current combined handover.
+known gaps accumulated on the release baseline and the SA-67 feature branch.
+The historical patch notes remain useful snapshots.
 
 ## Project capabilities
 
@@ -73,18 +74,38 @@ request behavior, and architecture boundaries.
   results carry source citations, and the model has no direct database,
   filesystem, or unrestricted network access. No agent write tools are
   registered.
+- Added an administrator-only, database-backed policy API for enabling those
+  tools and restricting their data to IIT and/or ISB. The same institution
+  allowlist applies to initial retrieval and tool execution; invalid values are
+  rejected and empty source scope fails closed.
+- Added guided workflow controls beside the candidate conversation: candidates
+  can request an editable recap from their recent chat messages, review it,
+  then explicitly save a private pre-registration draft. Proposed appointments
+  have explicit confirm/decline actions. Existing APIs revalidate candidate
+  ownership and workflow state; expired programmes cannot be used for drafts
+  or submission, and elapsed appointments cannot be confirmed. Final
+  pre-registration submission remains separate and consent-gated. No
+  model-executed write tools or appointment booking were added.
 - Added pre-registration drafts that candidates can edit privately and submit
   only with explicit consent. Drafts are hidden from academic reviewers until
   submission.
+- Added human-reviewed equivalence dossiers with candidate-private drafts,
+  explicit consent on submission, institution-scoped academic review, and
+  per-subject manual comparisons. Final approval/rejection requires a human
+  comparison for every submitted subject. The workflow does not calculate
+  equivalency scores or apply automated criteria; binary evidence uploads are
+  not implemented.
 - Extended orientation profiles with diploma/qualification, completeness
   guidance, and catalogue-grounded recommendations. A minimum qualification
   or current study level plus one domain is required for suggestions; goals are
   optional. Recommendations explain catalogue overlap and are not eligibility
   or admission scores.
 - Candidate tool-calling and recommendation behavior is covered by automated
-  tests; the provider tool-call responses are mocked in tests. A live
-  function-calling test and end-to-end browser acceptance run for the latest
-  workflow changes have not been recorded.
+  tests; provider tool-call responses are mocked, so live function-calling is
+  unverified. Focused browser acceptance against an isolated production build
+  verified recap review, private-draft saving, and coordinator-proposed
+  appointment confirmation and decline. The chat used the deterministic
+  no-provider fallback; this was not a model-quality evaluation.
 
 ## Database and migrations
 
@@ -98,12 +119,15 @@ The current Alembic chain is:
 | `0004_structured_catalogue` | Normalized subjects/specialties and structured catalogue rules |
 | `0005_preregistration_drafts` | Nullable consent timestamp for private drafts |
 | `0006_orient_profile` | Candidate diploma field |
+| `0007_agent_policy` | Persistent agent tool and institution allowlist |
+| `0008_agent_safeguards` | Authenticated chat rate limits and agent policy audit history |
+| `0009_equivalence_dossiers` | Candidate equivalence dossiers and human subject comparisons |
 
 The 0003 revision identifier was shortened to fit PostgreSQL's 32-character
 Alembic version column. PostgreSQL/pgvector compatibility was exercised with
-fresh and upgraded schemas. The configured PostgreSQL database was subsequently
-migrated through `0006_orient_profile`; SQLite remains supported for isolated
-workflow tests and local development.
+fresh and upgraded schemas. The configured PostgreSQL database has been migrated through
+`0009_equivalence_dossiers`. SQLite remains supported for isolated workflow
+tests and local development.
 
 Use Alembic before starting a production deployment. Do not treat
 `Base.metadata.create_all()` as a replacement for reviewed migrations. Keep
@@ -112,16 +136,27 @@ documentation or source control.
 
 ## Validation evidence
 
-- Latest recorded backend workflow suite: **18 passing tests** with the default
-  isolated SQLite test setup.
-- Latest recorded frontend typecheck: `npm run typecheck` passed.
-- Release-candidate verification on 2026-12-06: backend **18/18 passed**,
-  frontend typecheck passed, configured PostgreSQL reports
-  `0006_orient_profile (head)`, and `git diff --check` is clean.
+- Latest backend workflow suite: **32 passing tests** with the default isolated
+  SQLite test setup, including equivalence review and SA-76 recap authorization,
+  no-write preview, and revalidation coverage.
+- Latest frontend typecheck: `npm run typecheck` passed.
+- `npm run build` passed in an isolated frontend source copy using a fresh
+  dependency install; the active project's `.next` directory was not touched.
+  Earlier attempts against the active project output hit `EPERM` on
+  `.next/trace`.
+- Focused browser acceptance passed against that production build and an
+  isolated SQLite backend: the candidate reviewed and saved a private draft,
+  then confirmed one proposed appointment and declined another. Test records
+  were kept outside the project database.
+- PostgreSQL migration verification: `alembic upgrade head` applied
+  `0009_equivalence_dossiers`; `alembic current` reports
+  `0009_equivalence_dossiers (head)`.
+- `git diff --check` is clean. Pylance reported no diagnostics in the changed
+  models, schemas, or workflow tests. `main.py` has existing FastAPI
+  `on_event` deprecation and unused-parameter warnings in other routes.
 - Earlier PostgreSQL workflow validation: **12 tests passed** against both a
-  fresh schema and a simulated upgraded schema; later migrations were then
-  applied through revision 0006. This is not a claim that the latest 18-test
-  suite was rerun against PostgreSQL.
+  fresh schema and a simulated upgraded schema. Migrations through 0008 were
+  applied afterward; the latest 28-test suite was not rerun against PostgreSQL.
 - Migration/backfill and provider error handling have focused regression
   coverage. `README.md` documents local setup, PostgreSQL test isolation, and
   validation commands.
@@ -130,20 +165,27 @@ documentation or source control.
 
 - **Documents:** implement file upload/extraction, background indexing and
   retries, monitoring, and an audit trail.
-- **Agent safeguards:** complete the broader SA-63 privacy/security review and
-  SA-67 source/tool configuration. Keep tools read-only until write actions
-  have explicit candidate confirmation and backend revalidation.
+- **Agent safeguards:** persisted 20-message/60-second guest and account chat
+  limits and admin-readable agent-policy audit history are implemented in
+  `0008_agent_safeguards`. Complete the broader SA-63 privacy/security review.
+  Keep tools read-only until write actions have explicit candidate confirmation
+  and backend revalidation.
+- **Appointments:** proposed/confirmed appointment intervals are globally
+  reserved, conflict checks are serialized, and declining releases a slot.
+  Separate interviewer/room schedules and external calendar integration remain
+  unimplemented.
 - **Orientation:** improve guided information collection and validate
   recommendation relevance with candidates and advisers.
-- **Business workflows:** define and implement equivalence dossiers,
-  comparisons, and human decisions (SA-70/71/72); prevent appointment slot
-  conflicts and decide calendar integration (SA-75); connect agent assistance
-  only through validated workflow APIs (SA-76); and define reviewed adaptive
-  interview questions, scoring, and competency reports (SA-78/79/80).
+- **Business workflows:** confirm institution-approved evidence and review
+  practices for equivalence cases; expand SA-76 with full conversational
+  follow-up/questioning if required; and define reviewed adaptive interview
+  questions, assessment criteria, and competency reports (SA-78/79/80).
 - **Production readiness:** verify official data and fees, complete privacy and
   security reviews, configure production secrets/HTTPS/backups/retention, and
   perform end-to-end acceptance with institution-approved criteria.
-- No Visiora backlog statuses or proof attachments were updated by this work.
+- Visiora status for SA-76 was moved to In review after focused browser
+  acceptance. The board does not expose a proof-submission control in the task
+  view; validation evidence is recorded here.
 
 ## Related documentation
 

@@ -42,8 +42,11 @@ these vectors are a local fallback, not semantic embeddings.
 | Administrator | User management, catalogue/document management, evaluations, and staff access |
 
 Protected endpoints require `Authorization: Bearer <access_token>`. Guest chat
-uses `X-Guest-Token`; guest sessions are temporary and rate-limited. Institution
-scope is enforced by the API, not by frontend visibility alone. Admission and
+uses `X-Guest-Token`; both guest sessions and authenticated accounts are limited
+to 20 chat messages per 60-second window. An atomic database update reserves
+each quota slot before model work, so provider failures still count and
+concurrent requests cannot all pass against a stale counter. Institution scope
+is enforced by the API, not by frontend visibility alone. Admission and
 equivalence decisions remain human-owned.
 
 ## Agent architecture decision (SA-61)
@@ -87,6 +90,27 @@ interview assessments may produce advisory evidence, but only an authorized
 human can make the final decision. Connect the agent to those workflows only
 through their validated APIs, never by bypassing their state or review rules.
 
+### Agent policy configuration (SA-67)
+
+Administrators can inspect and replace the global agent policy through
+`GET /api/admin/agent-policy` and `PUT /api/admin/agent-policy`. The policy
+contains an allowlist of the two built-in read-only tools
+(`search_programs`, `search_official_sources`) and allowed institutions
+(`IIT`, `ISB`). When no policy has been saved, both tools and both institutions
+are enabled. Empty lists are valid and fail closed. Values outside these fixed
+allowlists are rejected; arbitrary URLs, database access, and write tools
+cannot be configured.
+
+The same institution allowlist scopes the initial grounded retrieval and each
+tool execution, so reducing the list cannot leave previously retrieved
+cross-institution citations in the answer. Disabling tool calls does not disable
+ordinary grounded retrieval for the still-allowed institutions. Policy changes
+record the administrator and update time; admins can inspect the previous and
+new allowlists, actor, and timestamp through
+`GET /api/admin/agent-policy/audit`. Alembic revision `0007_agent_policy`
+creates the policy table; `0008_agent_safeguards` adds audit history and
+authenticated chat rate-limit counters.
+
 ### Read-only tool invocation (SA-62 / SA-65)
 
 Conversation replies can select from a backend allowlist of two read-only
@@ -100,6 +124,20 @@ arguments again, then asks the model to summarize the result. Provider and
 invalid-tool errors are surfaced to the caller. No write or decision-making
 tools are registered.
 
+### Guided workflow actions (SA-76)
+
+The candidate conversation workspace can create an opt-in recap from the
+candidate's eight most recent messages, for the selected published programme.
+The recap is read-only and can be edited. The candidate must explicitly confirm
+before the existing API saves a private draft; submitting that draft to
+advisers remains a separate action requiring consent. Proposed appointments
+can be explicitly confirmed or declined. These controls call authenticated
+workflow APIs, which recheck candidate ownership, programme validity, draft
+state, and appointment status before changing state. The language model has no
+write tools, does not submit applications, and cannot confirm an appointment
+on the candidate's behalf. Creating or proposing appointment slots remains a
+coordinator action.
+
 ## API groups
 
 All routes are prefixed with `/api`. Interactive OpenAPI documentation is
@@ -111,18 +149,47 @@ available at `/docs`.
 | Authentication | `POST /auth/register`, `POST /auth/login`, `GET /auth/me` | Register/login public; `me` authenticated |
 | Catalogue | `GET /programs`, `POST /programs`, `PUT /programs/{id}`, `DELETE /programs/{id}` | Read authenticated; writes administrator-only |
 | Candidate | `GET/PUT /profile`, `POST /recommendations` | Candidate |
-| Conversations | `POST /conversations`, `GET /conversations`, `POST /conversations/{id}/messages` | Candidate |
+| Conversations | `POST /conversations`, `GET /conversations`, `POST /conversations/{id}/messages`, `POST /conversations/{id}/preregistration-recap` | Candidate |
 | Guest chat | `POST /guest/sessions`, `GET /guest/sessions/{id}`, `POST /guest/sessions/{id}/messages` | Session token for existing guest sessions |
 | Pre-registration | `POST/GET /preregistrations`, `PUT /preregistrations/{id}/draft`, `POST /preregistrations/{id}/submit`, `PATCH /preregistrations/{id}` | Candidate-owned drafts and submissions; review role and institution-scoped |
+| Equivalence dossiers | `POST/GET /equivalence-dossiers`, `PUT /equivalence-dossiers/{id}`, `POST /equivalence-dossiers/{id}/submit`, `PATCH /equivalence-dossiers/{id}/review` | Candidate-owned drafts/submissions; academic review scoped to institution; administrators can review globally |
 | Questionnaire | `POST /quizzes`, `POST /quizzes/{id}/submit`, `GET /quizzes` | Candidate |
 | Appointments | `POST/GET /appointments`, `PATCH /appointments/{id}` | Candidate and authorized staff actions |
 | Staff | `GET /staff/candidates`, `GET /staff/conversations/{candidate_id}`, `GET /stats` | Staff; academic access is institution-scoped |
 | Notifications | `GET /notifications` | Authenticated user, own records |
 | Admin users | `GET/POST /admin/users` | Administrator |
+| Agent policy | `GET/PUT /admin/agent-policy`, `GET /admin/agent-policy/audit` | Administrator |
 | Admin documents | `GET/POST /admin/documents`, `PUT/DELETE /admin/documents/{id}`, `POST /admin/documents/{id}/publish` | Administrator |
 | Document jobs | `GET /admin/documents/jobs`, `POST /admin/documents/jobs/{id}/retry`, `POST /admin/documents/reindex` | Administrator |
 | Evaluation | `POST /admin/evaluations` | Administrator |
 | Audio | `POST /audio/transcribe` | Authenticated user; configured transcription provider required |
+
+### Appointment scheduling (SA-75)
+
+Appointment proposals require a timezone-aware future start time. Proposed and
+confirmed appointments reserve their full duration in the shared schedule;
+overlapping proposals return `409`, while adjacent intervals are allowed.
+Declining a proposal releases the interval. Conflict checks are serialized
+across concurrent proposals. This preserves the existing global reservation
+policy; separate parallel schedules per interviewer or room are not modeled.
+No external calendar integration is connected.
+
+### Equivalence dossiers (SA-70/71/72)
+
+Candidates can create private drafts for a currently published and active
+programme, record prior institution/qualification details, and enter text-based
+subject descriptions, credits, and grades. Submission requires an explicit
+consent value; only then does the dossier become visible to its institution's
+academic reviewers. Candidates can edit drafts and dossiers returned with
+`needs_information`. IIT and ISB reviewers only see dossiers for their own
+institution; administrators can review across institutions.
+
+Reviewers record a manual outcome and rationale for each prior subject and may
+link it to a subject in the selected programme. Final `approved` or `rejected`
+decisions require a recorded comparison for every submitted subject. This is a
+human-reviewed dossier workflow only: the system does not calculate
+equivalency scores, recommend a decision, or apply institution-approved
+equivalence criteria. Binary evidence uploads are not implemented.
 
 ### Catalogue filters
 
@@ -155,8 +222,8 @@ cannot be parsed confidently are not backfilled. These draft records remain
 hidden from candidates until an administrator verifies and publishes them.
 
 Programmes cannot be deleted while referenced by pre-registrations,
-questionnaires, or knowledge documents. Archive a programme when it must remain
-available for historical records.
+equivalence dossiers, questionnaires, or knowledge documents. Archive a
+programme when it must remain available for historical records.
 
 ### Guided orientation (SA-66)
 
@@ -175,14 +242,15 @@ with an adviser.
 Request bodies are validated with Pydantic. Invalid input returns `422`;
 unauthenticated requests return `401`; insufficient permissions return `403`;
 missing resources return `404`; duplicate or conflicting state returns `409`.
-Configured model/provider failures return `502` with an error detail. Clients
-should display the returned error and must not interpret a non-2xx response as a
-successful operation.
+Chat quota exhaustion returns `429`; configured model/provider failures return
+`502` with an error detail. Clients should display the returned error and must
+not interpret a non-2xx response as a successful operation.
 
-Pre-registration drafts are visible to their candidate but are not exposed to
-academic reviewers until submitted with explicit consent. Submitted requests
-enter `pending_review`; only an authorized academic reviewer or administrator
-can change their review status.
+Pre-registration and equivalence drafts are visible to their candidate but are
+not exposed to academic reviewers until submitted with explicit consent.
+Submitted requests enter `pending_review`; only an authorized academic
+reviewer or administrator can change their review status. Equivalence
+submission without consent returns `422`.
 
 Document sync retry is limited to failed jobs. A provider/indexing error is
 stored on the job and returned as `502`; a successful retry returns the updated

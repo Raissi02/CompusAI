@@ -9,7 +9,9 @@
 >
 > The board and scorecards below are a historical 2026-11-30 snapshot. For the
 > updated implementation status as of 2026-12-06, see the final section of this
-> document. Visiora task statuses and proofs have not been updated.
+> document. SA-76 was moved to In review after focused browser acceptance on
+> 2026-12-06; no proof attachment was submitted because its task view exposed no
+> proof-submission control. Other Visiora task statuses remain unchanged.
 
 ---
 
@@ -43,7 +45,7 @@ Goal: *Développer et intégrer les principaux services, les fonctionnalités IA
 |---|---|---|---|
 | SA-61 | Compare Single/Multi/Hybrid agent architectures; define agent vs backend vs human | Missing | No architecture decision doc |
 | SA-62 | Agent tool selection & invocation mechanism | Missing | Single-pass RAG; no tool calling |
-| SA-63 | Secure agent actions (permissions, rate-limit, confirmation before writes) | Partial | Roles/auth + guest limits + consent; no agent-driven actions |
+| SA-63 | Secure agent actions (permissions, rate-limit, confirmation before writes) | Partial | Admin policy audit and 20-message/60-second guest and account chat limits are implemented; no write tools are exposed, so confirmation/revalidation remains a prerequisite before adding them |
 | SA-65 | Agent can consult program APIs (admission, tuition) | Partial | `/api/programs` exists but not exposed as agent tools |
 | SA-66 | Personalized orientation (ask diploma/level/domain/goals → explained recommendations) | Partial | Profile + `/api/recommendations` keyword overlap; not guided/agentic |
 | SA-67 | API to configure which sources/tools are allowed for the agent | Missing | No such config API |
@@ -171,7 +173,7 @@ It does not imply production readiness or institutional approval.
 
 | Area | Current status | Evidence / remaining work |
 |---|---|---|
-| PostgreSQL and migrations (SA-16/17) | Done | PostgreSQL/pgvector compatibility was verified; configured database is at migration head `0006_orient_profile`. |
+| PostgreSQL and migrations (SA-16/17) | Done | PostgreSQL/pgvector compatibility was verified; migration `0008_agent_safeguards` adds rate-limit counters and policy audit history. |
 | Normalized catalogue (SA-12/18/21) | Partial | Many-to-many subjects and specialties plus year/category-scoped tuition and admission records exist. Legacy text is preserved; unverified imported rules remain drafts, and full institutional verification is outstanding. |
 | Programme API (SA-20) | Done | Admin CRUD, filters, publication/validity visibility, and deletion safeguards are implemented and covered by workflow tests. |
 | Catalogue reliability (SA-22) | Partial | API validation, authorization, publication, and compatibility tests exist; broader production and institutional-data acceptance testing remains. |
@@ -202,32 +204,33 @@ It does not imply production readiness or institutional approval.
 |---|---|---|
 | SA-61 | Done | Architecture trade-offs and agent/backend/human responsibilities are documented. |
 | SA-62/65 | Done | The agent can call allowlisted read-only programme and official-source searches, with strict schemas, citation propagation, and at most one tool call per turn. |
-| SA-63 | Partial | Role checks, guest limits, tool argument validation, read-only scope, and consent boundaries exist. Broader security/privacy review and any write-action confirmation workflow remain. |
+| SA-63 | Partial | Guest and authenticated chat use persisted 20-message/60-second windows; admin policy changes retain previous/new allowlists, actor, and timestamp. Tool argument validation and read-only scope remain enforced. Broader security/privacy review and an explicit confirmation/revalidation workflow are still required before any write tool is introduced. |
 | SA-66 | Partial | Candidate profile captures diploma, study level, domains, and goals; recommendations explain catalogue overlap and indicate missing fields. They remain exploratory; guided-chat and live user-relevance validation remain. |
-| SA-67 | Missing | There is no API or UI for administrators to configure the agent’s allowed sources/tools. |
+| SA-67 | Done | Admin-only `GET/PUT /api/admin/agent-policy` configures the fixed read-only tool allowlist and allowed IIT/ISB sources; defaults are safe and empty lists fail closed. |
 
 ### SA-68 — Pre-registration, equivalence, and interview
 
 | Task | Current status | Evidence / remaining work |
 |---|---|---|
 | SA-74 | Partial | Candidates can save/edit private drafts and explicitly submit with consent. Drafts are hidden from academic reviewers until submission. |
-| SA-70/71/72 | Missing | No equivalence dossier, subject comparison, or human-decision workflow. |
-| SA-75 | Partial | Appointment proposals and candidate confirmation exist; slot availability/conflict prevention and calendar integration remain. |
-| SA-76 | Missing | The agent does not collect or submit pre-registration or appointment actions. |
+| SA-70/71/72 | Done | Candidate-private drafts require explicit consent to submit; reviewers are institution-scoped and must record a manual comparison for every subject before a final decision. No automated equivalence scoring, criteria engine, or file upload. |
+| SA-75 | Done | Proposed/confirmed appointments reserve non-overlapping intervals, including concurrent proposal checks; declined slots are released. Separate interviewer/room schedules and external calendar integration remain outside the current global reservation model. |
+| SA-76 | Partial | Candidate can request an editable recap from recent chat messages, review it, and explicitly save a private draft; proposed appointments have explicit confirm/decline controls. No model-executed writes or new appointment booking. |
 | SA-78 | Partial | A basic questionnaire/summary exists; reviewed question banks, reference answers, difficulty, and scoring criteria are absent. |
 | SA-79/80 | Missing | No adaptive interview or evidence-based competency report. |
 
 ### Validation and release caveats
 
-- The latest recorded backend workflow run passed **18 tests** using the default
+- The latest backend workflow run passed **32 tests** using the default
   isolated SQLite test setup; `npm run typecheck` passed.
-- PostgreSQL compatibility was previously exercised with a **12-test** workflow
-  run against fresh and upgraded schemas. Subsequent migrations through 0006
-  were applied to the configured PostgreSQL database; do not interpret that
-  earlier test count as a full PostgreSQL run of every later feature test.
-- Automated tool-calling tests use mocked provider responses. A live
-  function-calling run and full candidate-browser acceptance test have not been
-  recorded for the latest changes.
+- The configured PostgreSQL database was upgraded to
+  `0009_equivalence_dossiers` and reports that revision as head. The full
+  workflow suite was not run against PostgreSQL for this change.
+- Automated tool-calling tests use mocked provider responses; live
+  function-calling remains unverified. Focused browser acceptance against an
+  isolated production build and SQLite database verified recap review,
+  private-draft saving, and appointment confirmation/decline. The deterministic
+  no-provider chat fallback was used.
 - Recommendations and interview summaries are advisory only. Admission,
   equivalence, and final competency decisions remain with authorized humans.
 - Current detailed architecture, endpoint contracts, migration notes, and

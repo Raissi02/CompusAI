@@ -27,19 +27,30 @@ from fastapi import (
 from fastapi.encoders import jsonable_encoder
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from sqlalchemy import func, or_, select
+from sqlalchemy import case, func, or_, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload, selectinload
 
 from app.catalog import sync_program_catalog
-from app.agent import answer_with_agent_tools
+from app.agent import (
+    AgentPolicySettings,
+    DEFAULT_ALLOWED_INSTITUTIONS,
+    DEFAULT_ENABLED_TOOLS,
+    answer_with_agent_tools,
+    create_preregistration_recap,
+    load_agent_policy,
+)
 from app.database import SessionLocal, get_db, initialize_database
 from app.models import (
     Appointment,
+    AgentPolicy,
+    AgentPolicyAuditEntry,
     CandidateProfile,
     Conversation,
     DocumentSyncJob,
     DocumentVersion,
+    EquivalenceDossier,
+    EquivalenceDossierSubject,
     GuestSession,
     KnowledgeDocument,
     Message,
@@ -57,15 +68,22 @@ from app.rag import (
     search_chunk_hits,
 )
 from app.schemas import (
+    AgentPolicyInput,
+    AgentPolicyResponse,
     AppointmentInput,
     ConversationCreate,
     CreateUserRequest,
     DocumentInput,
+    EquivalenceDossierInput,
+    EquivalenceDossierReviewInput,
+    EquivalenceDossierSubmit,
+    EquivalenceDossierSubjectInput,
     GuestMessageInput,
     LoginRequest,
     MessageInput,
     ProfileUpdate,
     ProgramInput,
+    PreregistrationRecapInput,
     QuizSubmission,
     RegisterRequest,
     RegistrationDraftInput,
@@ -402,6 +420,47 @@ def serialize_preregistration(item: PreRegistration) -> dict[str, Any]:
         "notes": item.notes,
         "created_at": item.created_at,
         "reviewed_at": item.reviewed_at,
+    }
+
+
+def serialize_equivalence_dossier(dossier: EquivalenceDossier) -> dict[str, Any]:
+    return {
+        "id": dossier.id,
+        "candidate": {
+            "id": dossier.candidate.id,
+            "name": dossier.candidate.name,
+            "email": dossier.candidate.email,
+        },
+        "program": serialize_program(dossier.program),
+        "target_subjects": [
+            {"id": subject.id, "name": subject.name}
+            for subject in dossier.program.subject_entities
+        ],
+        "previous_institution": dossier.previous_institution,
+        "previous_qualification": dossier.previous_qualification,
+        "award_year": dossier.award_year,
+        "candidate_notes": dossier.candidate_notes,
+        "status": dossier.status,
+        "consent_at": dossier.consent_at,
+        "submitted_at": dossier.submitted_at,
+        "reviewer_id": dossier.reviewer_id,
+        "reviewer_notes": dossier.reviewer_notes,
+        "reviewed_at": dossier.reviewed_at,
+        "created_at": dossier.created_at,
+        "updated_at": dossier.updated_at,
+        "subjects": [
+            {
+                "id": subject.id,
+                "previous_subject": subject.previous_subject,
+                "description": subject.description,
+                "credits": subject.credits,
+                "grade": subject.grade,
+                "matched_subject_id": subject.matched_subject_id,
+                "comparison_outcome": subject.comparison_outcome,
+                "reviewer_notes": subject.reviewer_notes,
+            }
+            for subject in dossier.subjects
+        ],
     }
 
 
@@ -760,6 +819,11 @@ def delete_program(
         ),
         db.scalar(select(Quiz.id).where(Quiz.program_id == program_id).limit(1)),
         db.scalar(
+            select(EquivalenceDossier.id)
+            .where(EquivalenceDossier.program_id == program_id)
+            .limit(1)
+        ),
+        db.scalar(
             select(KnowledgeDocument.id)
             .where(KnowledgeDocument.program_id == program_id)
             .limit(1)
@@ -768,7 +832,7 @@ def delete_program(
     if any(reference is not None for reference in references):
         raise HTTPException(
             status_code=409,
-            detail="Programme is referenced by registrations, questionnaires, or documents.",
+            detail="Programme is referenced by registrations, equivalence dossiers, questionnaires, or documents.",
         )
 
     db.delete(program)
@@ -940,6 +1004,36 @@ def get_guest_session(
     }
 
 
+def _consume_message_window(
+    db: Session,
+    entity_type: type[User] | type[GuestSession],
+    entity_id: int | str,
+    now: datetime,
+    detail: str,
+) -> None:
+    window_expired = entity_type.window_started_at <= now - timedelta(seconds=60)
+    statement = (
+        update(entity_type)
+        .where(
+            entity_type.id == entity_id,
+            or_(window_expired, entity_type.window_count < 20),
+        )
+        .values(
+            window_started_at=case(
+                (window_expired, now), else_=entity_type.window_started_at
+            ),
+            window_count=case(
+                (window_expired, 1), else_=entity_type.window_count + 1
+            ),
+        )
+        .execution_options(synchronize_session=False)
+    )
+    result = db.execute(statement)
+    if result.rowcount != 1:
+        db.rollback()
+        raise HTTPException(status_code=429, detail=detail)
+
+
 @app.post("/api/guest/sessions/{session_id}/messages", status_code=status.HTTP_201_CREATED)
 async def send_guest_message(
     session_id: str,
@@ -948,21 +1042,6 @@ async def send_guest_message(
     guest_token: Annotated[str | None, Header(alias="X-Guest-Token")] = None,
 ) -> dict[str, Any]:
     guest = _active_guest_session(session_id, guest_token, db)
-    now = utc_now()
-    window_start = guest.window_started_at
-    if window_start.tzinfo is None:
-        window_start = window_start.replace(tzinfo=timezone.utc)
-    if (now - window_start).total_seconds() >= 60:
-        guest.window_started_at = now
-        guest.window_count = 0
-    if guest.window_count >= 20:
-        raise HTTPException(
-            status_code=429,
-            detail="This guest session has reached its message limit. Please wait a minute or sign in.",
-        )
-    guest.window_count += 1
-    guest.last_active_at = now
-
     conversation = db.scalar(
         select(Conversation)
         .options(joinedload(Conversation.messages))
@@ -970,6 +1049,17 @@ async def send_guest_message(
     )
     if conversation is None:
         raise HTTPException(status_code=404, detail="Guest conversation not found.")
+    now = utc_now()
+    _consume_message_window(
+        db,
+        GuestSession,
+        guest.id,
+        now,
+        "This guest session has reached its message limit. Please wait a minute or sign in.",
+    )
+    guest.last_active_at = now
+    db.commit()
+
     conversation.language = detect_language(payload.content, conversation.language)
     memory = guest.memory or {}
     guest_profile = SimpleNamespace(
@@ -1003,7 +1093,12 @@ async def send_guest_message(
         [*guest.memory.get("interests", []), guest.memory.get("current_level", ""), guest.memory.get("goals", "")]
     )
     try:
-        hits = await search_chunk_hits(db, retrieval_query(payload.content, memory_text))
+        policy = load_agent_policy(db)
+        hits = await search_chunk_hits(
+            db,
+            retrieval_query(payload.content, memory_text),
+            institutions=set(policy.allowed_institutions),
+        )
         reply, citations = await answer_with_agent_tools(
             db,
             payload.content,
@@ -1011,6 +1106,7 @@ async def send_guest_message(
             conversation.language,
             memory=guest.memory,
             history=history,
+            policy=policy,
         )
     except (httpx.HTTPError, RuntimeError, ValueError) as error:
         logger.exception("Could not produce a grounded guest reply.")
@@ -1072,6 +1168,14 @@ async def send_message(
     )
     if conversation is None:
         raise HTTPException(status_code=404, detail="Conversation not found.")
+    _consume_message_window(
+        db,
+        User,
+        user.id,
+        utc_now(),
+        "You have reached the message limit. Please wait a minute before trying again.",
+    )
+    db.commit()
     profile = get_or_create_profile(db, user.id)
     conversation.language = detect_language(payload.content, conversation.language)
     extract_profile_hints(profile, payload.content)
@@ -1106,7 +1210,12 @@ async def send_message(
             }
             for message in conversation.messages[-8:]
         ]
-        sources = await search_chunk_hits(db, retrieval_query(payload.content, memory_text))
+        policy = load_agent_policy(db)
+        sources = await search_chunk_hits(
+            db,
+            retrieval_query(payload.content, memory_text),
+            institutions=set(policy.allowed_institutions),
+        )
         reply, citations = await answer_with_agent_tools(
             db,
             payload.content,
@@ -1114,6 +1223,7 @@ async def send_message(
             conversation.language,
             memory=memory,
             history=history,
+            policy=policy,
         )
     except (httpx.HTTPError, RuntimeError, ValueError) as error:
         logger.exception("Could not produce a grounded assistant reply.")
@@ -1140,6 +1250,76 @@ async def send_message(
     }
 
 
+def _preregistration_program_is_available(program: Program) -> bool:
+    if not program.is_active or program.status != "published":
+        return False
+    valid_until = program.valid_until
+    if valid_until is None:
+        return True
+    if valid_until.tzinfo is None:
+        valid_until = valid_until.replace(tzinfo=timezone.utc)
+    return valid_until > utc_now()
+
+
+@app.post("/api/conversations/{conversation_id}/preregistration-recap")
+async def create_conversation_preregistration_recap(
+    conversation_id: int,
+    payload: PreregistrationRecapInput,
+    db: Db,
+    user: Annotated[User, Depends(current_user)],
+) -> dict[str, Any]:
+    if user.role != "candidate":
+        raise HTTPException(status_code=403, detail="Only candidates can prepare a pre-registration recap.")
+    conversation = db.scalar(
+        select(Conversation)
+        .options(joinedload(Conversation.messages))
+        .where(
+            Conversation.id == conversation_id,
+            Conversation.user_id == user.id,
+        )
+    )
+    if conversation is None:
+        raise HTTPException(status_code=404, detail="Conversation not found.")
+    program = db.get(Program, payload.program_id)
+    if program is None or not _preregistration_program_is_available(program):
+        raise HTTPException(status_code=404, detail="This programme is unavailable.")
+    candidate_messages = [
+        message.content
+        for message in conversation.messages
+        if message.sender == "candidate"
+    ]
+    if not candidate_messages:
+        raise HTTPException(
+            status_code=422,
+            detail="Share some details in the conversation before creating a recap.",
+        )
+    _consume_message_window(
+        db,
+        User,
+        user.id,
+        utc_now(),
+        "You have reached the message limit. Please wait a minute before trying again.",
+    )
+    db.commit()
+    try:
+        recap = await create_preregistration_recap(
+            candidate_messages,
+            program.title,
+            conversation.language,
+        )
+    except (httpx.HTTPError, RuntimeError, ValueError) as error:
+        logger.exception("Could not prepare a pre-registration recap.")
+        raise HTTPException(
+            status_code=502,
+            detail=f"The assistant could not prepare a recap: {error}",
+        ) from error
+    return {
+        "program_id": program.id,
+        "program_title": program.title,
+        **recap,
+    }
+
+
 @app.post("/api/preregistrations", status_code=status.HTTP_201_CREATED)
 def create_preregistration(
     payload: RegistrationInput,
@@ -1149,7 +1329,7 @@ def create_preregistration(
     if user.role != "candidate":
         raise HTTPException(status_code=403, detail="Only candidates can pre-register.")
     program = db.get(Program, payload.program_id)
-    if program is None or not program.is_active or program.status != "published":
+    if program is None or not _preregistration_program_is_available(program):
         raise HTTPException(status_code=404, detail="This programme is unavailable.")
     existing = db.scalar(
         select(PreRegistration).where(
@@ -1213,7 +1393,7 @@ def update_preregistration_draft(
         raise HTTPException(status_code=409, detail="Only draft pre-registrations can be edited.")
 
     program = db.get(Program, payload.program_id)
-    if program is None or not program.is_active or program.status != "published":
+    if program is None or not _preregistration_program_is_available(program):
         raise HTTPException(status_code=404, detail="This programme is unavailable.")
     existing = db.scalar(
         select(PreRegistration).where(
@@ -1254,7 +1434,7 @@ def submit_preregistration_draft(
         raise HTTPException(status_code=404, detail="Pre-registration draft not found.")
     if registration.status != "draft":
         raise HTTPException(status_code=409, detail="Only draft pre-registrations can be submitted.")
-    if not registration.program.is_active or registration.program.status != "published":
+    if not _preregistration_program_is_available(registration.program):
         raise HTTPException(status_code=409, detail="This programme is no longer available.")
 
     consent_at = utc_now()
@@ -1327,6 +1507,266 @@ def review_preregistration(
     return {
         "registration": serialize_preregistration(registration),
         "notification": {"delivery_status": notification.delivery_status, "message": notification.error},
+    }
+
+
+def equivalence_dossier_statement():
+    return select(EquivalenceDossier).options(
+        joinedload(EquivalenceDossier.candidate),
+        joinedload(EquivalenceDossier.program).selectinload(Program.subject_entities),
+        selectinload(EquivalenceDossier.subjects),
+    )
+
+
+def _available_equivalence_program(db: Session, program_id: int) -> Program:
+    program = db.get(Program, program_id)
+    if program is None or not program.is_active or program.status != "published":
+        raise HTTPException(status_code=404, detail="This programme is unavailable.")
+    return program
+
+
+def _equivalence_subject_rows(
+    subjects: list[EquivalenceDossierSubjectInput],
+) -> list[EquivalenceDossierSubject]:
+    return [
+        EquivalenceDossierSubject(
+            previous_subject=subject.previous_subject,
+            description=subject.description,
+            credits=subject.credits,
+            grade=subject.grade,
+        )
+        for subject in subjects
+    ]
+
+
+@app.post("/api/equivalence-dossiers", status_code=status.HTTP_201_CREATED)
+def create_equivalence_dossier(
+    payload: EquivalenceDossierInput,
+    db: Db,
+    user: Annotated[User, Depends(current_user)],
+) -> dict[str, Any]:
+    if user.role != "candidate":
+        raise HTTPException(status_code=403, detail="Only candidates can create equivalence dossiers.")
+    program = _available_equivalence_program(db, payload.program_id)
+    existing = db.scalar(
+        select(EquivalenceDossier).where(
+            EquivalenceDossier.user_id == user.id,
+            EquivalenceDossier.program_id == program.id,
+            EquivalenceDossier.status != "rejected",
+        )
+    )
+    if existing:
+        raise HTTPException(
+            status_code=409,
+            detail="An active equivalence dossier already exists for this programme.",
+        )
+    dossier = EquivalenceDossier(
+        user_id=user.id,
+        program_id=program.id,
+        previous_institution=payload.previous_institution,
+        previous_qualification=payload.previous_qualification,
+        award_year=payload.award_year,
+        candidate_notes=payload.candidate_notes,
+        status="draft",
+        subjects=_equivalence_subject_rows(payload.subjects),
+    )
+    db.add(dossier)
+    db.commit()
+    dossier = db.scalar(
+        equivalence_dossier_statement().where(EquivalenceDossier.id == dossier.id)
+    )
+    if dossier is None:
+        raise RuntimeError("The equivalence dossier was not persisted.")
+    return {"dossier": serialize_equivalence_dossier(dossier)}
+
+
+@app.put("/api/equivalence-dossiers/{dossier_id}")
+def update_equivalence_dossier(
+    dossier_id: int,
+    payload: EquivalenceDossierInput,
+    db: Db,
+    user: Annotated[User, Depends(current_user)],
+) -> dict[str, Any]:
+    if user.role != "candidate":
+        raise HTTPException(status_code=403, detail="Only candidates can edit equivalence dossiers.")
+    dossier = db.scalar(
+        select(EquivalenceDossier).where(
+            EquivalenceDossier.id == dossier_id,
+            EquivalenceDossier.user_id == user.id,
+        )
+    )
+    if dossier is None:
+        raise HTTPException(status_code=404, detail="Equivalence dossier not found.")
+    if dossier.status not in {"draft", "needs_information"}:
+        raise HTTPException(status_code=409, detail="This equivalence dossier can no longer be edited.")
+    program = _available_equivalence_program(db, payload.program_id)
+    existing = db.scalar(
+        select(EquivalenceDossier).where(
+            EquivalenceDossier.user_id == user.id,
+            EquivalenceDossier.program_id == program.id,
+            EquivalenceDossier.id != dossier.id,
+            EquivalenceDossier.status != "rejected",
+        )
+    )
+    if existing:
+        raise HTTPException(
+            status_code=409,
+            detail="An active equivalence dossier already exists for this programme.",
+        )
+    dossier.program_id = program.id
+    dossier.previous_institution = payload.previous_institution
+    dossier.previous_qualification = payload.previous_qualification
+    dossier.award_year = payload.award_year
+    dossier.candidate_notes = payload.candidate_notes
+    dossier.subjects = _equivalence_subject_rows(payload.subjects)
+    dossier.updated_at = utc_now()
+    db.commit()
+    updated = db.scalar(
+        equivalence_dossier_statement().where(EquivalenceDossier.id == dossier.id)
+    )
+    if updated is None:
+        raise RuntimeError("The equivalence dossier was not persisted.")
+    return {"dossier": serialize_equivalence_dossier(updated)}
+
+
+@app.post("/api/equivalence-dossiers/{dossier_id}/submit")
+def submit_equivalence_dossier(
+    dossier_id: int,
+    payload: EquivalenceDossierSubmit,
+    db: Db,
+    user: Annotated[User, Depends(current_user)],
+) -> dict[str, Any]:
+    if user.role != "candidate":
+        raise HTTPException(status_code=403, detail="Only candidates can submit equivalence dossiers.")
+    if not payload.consent:
+        raise HTTPException(
+            status_code=422,
+            detail="Consent is required before submitting an equivalence dossier.",
+        )
+    dossier = db.scalar(
+        equivalence_dossier_statement().where(
+            EquivalenceDossier.id == dossier_id,
+            EquivalenceDossier.user_id == user.id,
+        )
+    )
+    if dossier is None:
+        raise HTTPException(status_code=404, detail="Equivalence dossier not found.")
+    if dossier.status not in {"draft", "needs_information"}:
+        raise HTTPException(status_code=409, detail="Only drafts or requests for information can be submitted.")
+    if not dossier.program.is_active or dossier.program.status != "published":
+        raise HTTPException(status_code=409, detail="This programme is no longer available.")
+    now = utc_now()
+    dossier.status = "pending_review"
+    dossier.consent_at = now
+    dossier.submitted_at = now
+    dossier.updated_at = now
+    notification = notification_for(
+        db,
+        dossier.candidate,
+        "Equivalence dossier received",
+        f"Your equivalence dossier for {dossier.program.title} was submitted for human academic review. "
+        "No automated equivalency decision has been made.",
+    )
+    db.commit()
+    db.refresh(dossier)
+    db.refresh(notification)
+    return {
+        "dossier": serialize_equivalence_dossier(dossier),
+        "notification": {
+            "delivery_status": notification.delivery_status,
+            "message": notification.error,
+        },
+    }
+
+
+@app.get("/api/equivalence-dossiers")
+def list_equivalence_dossiers(
+    db: Db, user: Annotated[User, Depends(current_user)]
+) -> list[dict[str, Any]]:
+    statement = equivalence_dossier_statement()
+    if user.role == "candidate":
+        statement = statement.where(EquivalenceDossier.user_id == user.id)
+    elif user.role == "admin":
+        pass
+    elif user.role == "academic_iit":
+        statement = (
+            statement.join(Program)
+            .where(Program.institution == "IIT", EquivalenceDossier.status != "draft")
+        )
+    elif user.role == "academic_isb":
+        statement = (
+            statement.join(Program)
+            .where(Program.institution == "ISB", EquivalenceDossier.status != "draft")
+        )
+    else:
+        raise HTTPException(status_code=403, detail="You do not have permission to view equivalence dossiers.")
+    dossiers = db.scalars(statement.order_by(EquivalenceDossier.created_at.desc())).unique()
+    return [serialize_equivalence_dossier(dossier) for dossier in dossiers]
+
+
+@app.patch("/api/equivalence-dossiers/{dossier_id}/review")
+def review_equivalence_dossier(
+    dossier_id: int,
+    payload: EquivalenceDossierReviewInput,
+    db: Db,
+    reviewer: Annotated[User, Depends(require_roles(*REVIEW_ROLES))],
+) -> dict[str, Any]:
+    dossier = db.scalar(
+        equivalence_dossier_statement().where(EquivalenceDossier.id == dossier_id)
+    )
+    if dossier is None:
+        raise HTTPException(status_code=404, detail="Equivalence dossier not found.")
+    if dossier.status != "pending_review":
+        raise HTTPException(status_code=409, detail="Only submitted dossiers can be reviewed.")
+    if not can_review_program(reviewer, dossier.program):
+        raise HTTPException(
+            status_code=403,
+            detail="This programme belongs to another academic team.",
+        )
+    subjects_by_id = {subject.id: subject for subject in dossier.subjects}
+    reviews_by_id = {review.subject_id: review for review in payload.subject_reviews}
+    if set(reviews_by_id) - set(subjects_by_id):
+        raise HTTPException(
+            status_code=422,
+            detail="A subject review does not belong to this dossier.",
+        )
+    if payload.status in {"approved", "rejected"} and set(reviews_by_id) != set(subjects_by_id):
+        raise HTTPException(
+            status_code=422,
+            detail="A final decision requires a human comparison for every submitted subject.",
+        )
+    target_subject_ids = {subject.id for subject in dossier.program.subject_entities}
+    for review in payload.subject_reviews:
+        if review.matched_subject_id is not None and review.matched_subject_id not in target_subject_ids:
+            raise HTTPException(
+                status_code=422,
+                detail="A comparison target must belong to the selected programme.",
+            )
+        subject = subjects_by_id[review.subject_id]
+        subject.matched_subject_id = review.matched_subject_id
+        subject.comparison_outcome = review.outcome
+        subject.reviewer_notes = review.notes
+    dossier.status = payload.status
+    dossier.reviewer_notes = payload.reviewer_notes
+    dossier.reviewer_id = reviewer.id
+    dossier.reviewed_at = utc_now()
+    dossier.updated_at = dossier.reviewed_at
+    notification = notification_for(
+        db,
+        dossier.candidate,
+        "An update to your equivalence dossier",
+        f"An academic reviewer recorded an update: {payload.status.replace('_', ' ')}. "
+        "The outcome was determined by a human reviewer.",
+    )
+    db.commit()
+    db.refresh(dossier)
+    db.refresh(notification)
+    return {
+        "dossier": serialize_equivalence_dossier(dossier),
+        "notification": {
+            "delivery_status": notification.delivery_status,
+            "message": notification.error,
+        },
     }
 
 
@@ -1490,13 +1930,19 @@ def propose_appointment(
     starts_at = starts_at.astimezone(timezone.utc)
     if starts_at <= utc_now():
         raise HTTPException(status_code=422, detail="Choose a future appointment time.")
-    overlap = db.scalar(
+    _lock_appointment_schedule(db)
+    ends_at = starts_at + timedelta(minutes=payload.duration_minutes)
+    possible_overlaps = db.scalars(
         select(Appointment).where(
-            Appointment.starts_at == starts_at,
+            Appointment.starts_at >= starts_at - timedelta(minutes=120),
+            Appointment.starts_at < ends_at,
             Appointment.status.in_(["proposed", "confirmed"]),
         )
     )
-    if overlap:
+    if any(
+        _appointment_time_overlaps(existing, starts_at, ends_at)
+        for existing in possible_overlaps
+    ):
         raise HTTPException(status_code=409, detail="This time is already reserved.")
     appointment = Appointment(
         user_id=candidate.id,
@@ -1523,6 +1969,27 @@ def propose_appointment(
         "appointment": serialize_appointment(appointment),
         "notification": {"delivery_status": notification.delivery_status, "message": notification.error},
     }
+
+
+def _lock_appointment_schedule(db: Session) -> None:
+    dialect = db.get_bind().dialect.name
+    if dialect == "postgresql":
+        db.execute(text("LOCK TABLE appointments IN SHARE ROW EXCLUSIVE MODE"))
+    elif dialect == "sqlite":
+        db.commit()
+        db.execute(text("BEGIN IMMEDIATE"))
+    else:
+        raise RuntimeError(f"Appointment scheduling is unsupported for database dialect {dialect}.")
+
+
+def _appointment_time_overlaps(
+    appointment: Appointment, starts_at: datetime, ends_at: datetime
+) -> bool:
+    existing_start = appointment.starts_at
+    if existing_start.tzinfo is None:
+        existing_start = existing_start.replace(tzinfo=timezone.utc)
+    existing_end = existing_start + timedelta(minutes=appointment.duration_minutes)
+    return existing_start < ends_at and existing_end > starts_at
 
 
 @app.get("/api/appointments")
@@ -1562,6 +2029,11 @@ def respond_to_appointment(
         raise HTTPException(status_code=404, detail="Appointment not found.")
     if appointment.status != "proposed":
         raise HTTPException(status_code=409, detail="This appointment is no longer awaiting a response.")
+    starts_at = appointment.starts_at
+    if starts_at.tzinfo is None:
+        starts_at = starts_at.replace(tzinfo=timezone.utc)
+    if action == "confirm" and starts_at <= utc_now():
+        raise HTTPException(status_code=409, detail="This appointment time has already passed.")
     appointment.status = "confirmed" if action == "confirm" else "declined"
     db.commit()
     db.refresh(appointment)
@@ -1711,6 +2183,99 @@ def admin_users(
 ) -> list[dict[str, Any]]:
     del admin
     return [public_user(user) for user in db.scalars(select(User).order_by(User.created_at.desc()))]
+
+
+def _serialize_agent_policy(db: Session) -> AgentPolicyResponse:
+    record = db.get(AgentPolicy, 1)
+    policy = (
+        AgentPolicySettings(
+            enabled_tools=DEFAULT_ENABLED_TOOLS,
+            allowed_institutions=DEFAULT_ALLOWED_INSTITUTIONS,
+        )
+        if record is None
+        else AgentPolicySettings(
+            enabled_tools=frozenset(record.enabled_tools),
+            allowed_institutions=frozenset(record.allowed_institutions),
+        )
+    )
+    return AgentPolicyResponse(
+        enabled_tools=sorted(policy.enabled_tools),
+        allowed_institutions=sorted(policy.allowed_institutions),
+        updated_at=record.updated_at if record else None,
+        updated_by_user_id=record.updated_by_user_id if record else None,
+    )
+
+
+@app.get("/api/admin/agent-policy", response_model=AgentPolicyResponse)
+def get_admin_agent_policy(
+    db: Db, admin: Annotated[User, Depends(require_roles("admin"))]
+) -> AgentPolicyResponse:
+    del admin
+    return _serialize_agent_policy(db)
+
+
+@app.put("/api/admin/agent-policy", response_model=AgentPolicyResponse)
+def update_admin_agent_policy(
+    payload: AgentPolicyInput,
+    db: Db,
+    admin: Annotated[User, Depends(require_roles("admin"))],
+) -> AgentPolicyResponse:
+    previous_policy = _serialize_agent_policy(db)
+    record = db.get(AgentPolicy, 1)
+    enabled_tools = sorted(payload.enabled_tools)
+    allowed_institutions = sorted(payload.allowed_institutions)
+    if record is None:
+        record = AgentPolicy(
+            id=1,
+            enabled_tools=enabled_tools,
+            allowed_institutions=allowed_institutions,
+        )
+        db.add(record)
+    else:
+        record.enabled_tools = enabled_tools
+        record.allowed_institutions = allowed_institutions
+    changed_at = utc_now()
+    record.updated_at = changed_at
+    record.updated_by_user_id = admin.id
+    db.add(
+        AgentPolicyAuditEntry(
+            previous_enabled_tools=previous_policy.enabled_tools,
+            previous_allowed_institutions=previous_policy.allowed_institutions,
+            enabled_tools=enabled_tools,
+            allowed_institutions=allowed_institutions,
+            changed_at=changed_at,
+            changed_by_user_id=admin.id,
+        )
+    )
+    db.commit()
+    db.refresh(record)
+    return _serialize_agent_policy(db)
+
+
+@app.get("/api/admin/agent-policy/audit")
+def get_admin_agent_policy_audit(
+    db: Db,
+    admin: Annotated[User, Depends(require_roles("admin"))],
+    limit: int = Query(default=50, ge=1, le=100),
+) -> list[dict[str, Any]]:
+    del admin
+    entries = db.scalars(
+        select(AgentPolicyAuditEntry)
+        .order_by(AgentPolicyAuditEntry.changed_at.desc(), AgentPolicyAuditEntry.id.desc())
+        .limit(limit)
+    )
+    return [
+        {
+            "id": entry.id,
+            "previous_enabled_tools": entry.previous_enabled_tools,
+            "previous_allowed_institutions": entry.previous_allowed_institutions,
+            "enabled_tools": entry.enabled_tools,
+            "allowed_institutions": entry.allowed_institutions,
+            "changed_at": entry.changed_at,
+            "changed_by_user_id": entry.changed_by_user_id,
+        }
+        for entry in entries
+    ]
 
 
 @app.post("/api/admin/users", status_code=status.HTTP_201_CREATED)

@@ -4,11 +4,13 @@ import os
 import tempfile
 import unittest
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from unittest.mock import AsyncMock, patch
 
 from fastapi.testclient import TestClient
 import httpx
+from sqlalchemy import select
 from sqlalchemy.dialects import postgresql
 
 _test_database_url = os.getenv("TEST_DATABASE_URL")
@@ -24,16 +26,26 @@ os.environ["JWT_SECRET"] = "tests-only-secret-that-is-long-enough-123456"
 os.environ["SEED_DEMO_DATA"] = "true"
 os.environ.pop("OPENAI_API_KEY", None)
 
-from app.agent import _execute_tool, answer_with_agent_tools
+from app.agent import (
+    AgentPolicySettings,
+    _execute_tool,
+    _tools_for_policy,
+    answer_with_agent_tools,
+    create_preregistration_recap,
+)
 from app.database import SessionLocal
 from app.main import app
 from app.models import (
     EMBEDDING_DIMENSIONS,
+    AgentPolicy,
+    Appointment,
     DocumentChunk,
     DocumentSyncJob,
+    GuestSession,
     KnowledgeDocument,
     Program,
     TuitionRecord,
+    User,
     utc_now,
 )
 from app.rag import ensure_document_chunks, local_embedding, search_chunk_hits
@@ -69,6 +81,24 @@ class WorkflowTests(unittest.TestCase):
         )
         self.assertEqual(result.status_code, 201, result.text)
         return result.json()["access_token"]
+
+    def candidate_account(self):
+        token = self.candidate()
+        headers = {"Authorization": f"Bearer {token}"}
+        result = self.client.get("/api/auth/me", headers=headers)
+        self.assertEqual(result.status_code, 200, result.text)
+        return result.json()["id"], headers
+
+    def propose_appointment(self, candidate_id, starts_at, duration_minutes=30):
+        return self.client.post(
+            "/api/appointments",
+            headers={"Authorization": f"Bearer {self.admin_token}"},
+            json={
+                "candidate_id": candidate_id,
+                "starts_at": starts_at.isoformat(),
+                "duration_minutes": duration_minutes,
+            },
+        )
 
     def staff_token(self, email):
         result = self.client.post(
@@ -161,6 +191,180 @@ class WorkflowTests(unittest.TestCase):
         )
         self.assertEqual(history.status_code, 200, history.text)
         self.assertEqual(len(history.json()["messages"]), 5)
+
+    def test_authenticated_message_limit_resets_after_one_minute(self):
+        email = f"limited-{uuid.uuid4().hex}@example.com"
+        registered = self.client.post(
+            "/api/auth/register",
+            json={
+                "name": "Limited Candidate",
+                "email": email,
+                "password": "OrientationTest2026!",
+            },
+        )
+        self.assertEqual(registered.status_code, 201, registered.text)
+        headers = {"Authorization": f"Bearer {registered.json()['access_token']}"}
+        conversation = self.client.post(
+            "/api/conversations", headers=headers, json={"language": "en"}
+        )
+        self.assertEqual(conversation.status_code, 201, conversation.text)
+        message_url = f"/api/conversations/{conversation.json()['id']}/messages"
+
+        with SessionLocal() as db:
+            user = db.scalar(select(User).where(User.email == email))
+            self.assertIsNotNone(user)
+            user.window_started_at = utc_now()
+            user.window_count = 20
+            db.commit()
+
+        limited = self.client.post(message_url, headers=headers, json={"content": "Help"})
+        self.assertEqual(limited.status_code, 429, limited.text)
+
+        with SessionLocal() as db:
+            user = db.scalar(select(User).where(User.email == email))
+            user.window_started_at = utc_now() - timedelta(seconds=61)
+            user.window_count = 20
+            db.commit()
+
+        with (
+            patch("app.main.search_chunk_hits", new_callable=AsyncMock, return_value=[]),
+            patch(
+                "app.main.answer_with_agent_tools",
+                new_callable=AsyncMock,
+                return_value=("A grounded response.", []),
+            ),
+        ):
+            allowed = self.client.post(
+                message_url, headers=headers, json={"content": "Help"}
+            )
+        self.assertEqual(allowed.status_code, 201, allowed.text)
+        with SessionLocal() as db:
+            user = db.scalar(select(User).where(User.email == email))
+            self.assertEqual(user.window_count, 1)
+
+    def test_guest_message_limit_resets_after_one_minute(self):
+        guest_data = self.client.post("/api/guest/sessions").json()
+        guest_id = guest_data["id"]
+        headers = {"X-Guest-Token": guest_data["token"]}
+        message_url = f"/api/guest/sessions/{guest_id}/messages"
+        with SessionLocal() as db:
+            guest = db.get(GuestSession, guest_id)
+            guest.window_started_at = utc_now()
+            guest.window_count = 20
+            db.commit()
+
+        limited = self.client.post(
+            message_url, headers=headers, json={"content": "Help"}
+        )
+        self.assertEqual(limited.status_code, 429, limited.text)
+
+        with SessionLocal() as db:
+            guest = db.get(GuestSession, guest_id)
+            guest.window_started_at = utc_now() - timedelta(seconds=61)
+            guest.window_count = 20
+            db.commit()
+
+        with (
+            patch("app.main.search_chunk_hits", new_callable=AsyncMock, return_value=[]),
+            patch(
+                "app.main.answer_with_agent_tools",
+                new_callable=AsyncMock,
+                return_value=("A grounded response.", []),
+            ),
+        ):
+            allowed = self.client.post(
+                message_url, headers=headers, json={"content": "Help"}
+            )
+        self.assertEqual(allowed.status_code, 201, allowed.text)
+        with SessionLocal() as db:
+            guest = db.get(GuestSession, guest_id)
+            self.assertEqual(guest.window_count, 1)
+
+    def test_appointment_proposals_reject_overlaps_and_allow_adjacent_times(self):
+        candidate_id, candidate_headers = self.candidate_account()
+        starts_at = (utc_now() + timedelta(days=2)).replace(
+            hour=8, minute=0, second=0, microsecond=0
+        )
+
+        proposed = self.propose_appointment(candidate_id, starts_at)
+        self.assertEqual(proposed.status_code, 201, proposed.text)
+        appointment_id = proposed.json()["appointment"]["id"]
+
+        overlapping = self.propose_appointment(
+            candidate_id, starts_at + timedelta(minutes=15)
+        )
+        self.assertEqual(overlapping.status_code, 409, overlapping.text)
+
+        confirmed = self.client.patch(
+            f"/api/appointments/{appointment_id}",
+            headers=candidate_headers,
+            params={"action": "confirm"},
+        )
+        self.assertEqual(confirmed.status_code, 200, confirmed.text)
+        confirmed_overlap = self.propose_appointment(
+            candidate_id, starts_at + timedelta(minutes=15)
+        )
+        self.assertEqual(confirmed_overlap.status_code, 409, confirmed_overlap.text)
+
+        adjacent = self.propose_appointment(
+            candidate_id, starts_at + timedelta(minutes=30)
+        )
+        self.assertEqual(adjacent.status_code, 201, adjacent.text)
+
+    def test_declined_appointment_releases_its_time(self):
+        candidate_id, candidate_headers = self.candidate_account()
+        starts_at = (utc_now() + timedelta(days=2)).replace(
+            hour=12, minute=0, second=0, microsecond=0
+        )
+        proposed = self.propose_appointment(candidate_id, starts_at)
+        self.assertEqual(proposed.status_code, 201, proposed.text)
+
+        declined = self.client.patch(
+            f"/api/appointments/{proposed.json()['appointment']['id']}",
+            headers=candidate_headers,
+            params={"action": "decline"},
+        )
+        self.assertEqual(declined.status_code, 200, declined.text)
+        replacement = self.propose_appointment(candidate_id, starts_at)
+        self.assertEqual(replacement.status_code, 201, replacement.text)
+
+    def test_candidate_cannot_confirm_an_appointment_after_its_time_passes(self):
+        candidate_id, candidate_headers = self.candidate_account()
+        proposed = self.propose_appointment(
+            candidate_id, utc_now() + timedelta(days=2)
+        )
+        self.assertEqual(proposed.status_code, 201, proposed.text)
+        appointment_id = proposed.json()["appointment"]["id"]
+        with SessionLocal() as db:
+            appointment = db.get(Appointment, appointment_id)
+            appointment.starts_at = utc_now() - timedelta(minutes=1)
+            db.commit()
+
+        confirmed = self.client.patch(
+            f"/api/appointments/{appointment_id}",
+            headers=candidate_headers,
+            params={"action": "confirm"},
+        )
+        self.assertEqual(confirmed.status_code, 409, confirmed.text)
+
+    def test_concurrent_overlapping_appointment_proposals_reserve_once(self):
+        candidate_id, _ = self.candidate_account()
+        starts_at = (utc_now() + timedelta(days=2)).replace(
+            hour=16, minute=0, second=0, microsecond=0
+        )
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            responses = list(
+                executor.map(
+                    lambda _: self.propose_appointment(candidate_id, starts_at),
+                    range(2),
+                )
+            )
+        self.assertEqual(
+            sorted(response.status_code for response in responses),
+            [201, 409],
+            [response.text for response in responses],
+        )
 
     def test_agent_tool_calls_are_allowlisted_and_return_published_program_sources(self):
         suffix = uuid.uuid4().hex[:12]
@@ -299,11 +503,415 @@ class WorkflowTests(unittest.TestCase):
                     [source["citation_number"] for source in tool_result["sources"]],
                     [1, 2],
                 )
+                policy = AgentPolicySettings(
+                    enabled_tools=frozenset({"search_programs"}),
+                    allowed_institutions=frozenset({"IIT"}),
+                )
+                tool_specs = _tools_for_policy(policy)
+                self.assertEqual(
+                    [tool["function"]["name"] for tool in tool_specs],
+                    ["search_programs"],
+                )
+                self.assertEqual(
+                    tool_specs[0]["function"]["parameters"]["properties"]["institution"][
+                        "enum"
+                    ],
+                    ["IIT"],
+                )
+                limited_result = asyncio.run(
+                    _execute_tool(
+                        db,
+                        "search_programs",
+                        {"query": suffix},
+                        policy,
+                    )
+                )
+                self.assertEqual(
+                    [item["code"] for item in limited_result["programmes"]],
+                    [program.code],
+                )
+                with self.assertRaises(ValueError):
+                    asyncio.run(
+                        _execute_tool(
+                            db,
+                            "search_programs",
+                            {"institution": "ISB"},
+                            policy,
+                        )
+                    )
+                with self.assertRaises(ValueError):
+                    asyncio.run(
+                        _execute_tool(
+                            db,
+                            "search_official_sources",
+                            {"query": "IIT admission"},
+                            policy,
+                        )
+                    )
+                with patch(
+                    "app.agent.search_chunk_hits",
+                    new_callable=AsyncMock,
+                    return_value=[],
+                ) as source_search:
+                    asyncio.run(
+                        _execute_tool(
+                            db,
+                            "search_official_sources",
+                            {"query": "IIT admission"},
+                            AgentPolicySettings(
+                                enabled_tools=frozenset({"search_official_sources"}),
+                                allowed_institutions=frozenset({"IIT"}),
+                            ),
+                        )
+                    )
+                self.assertEqual(
+                    source_search.await_args.kwargs["institutions"],
+                    {"IIT"},
+                )
             finally:
                 db.delete(program)
                 for hidden_program in hidden_programs:
                     db.delete(hidden_program)
                 db.commit()
+
+    def test_preregistration_recap_extracts_bounded_json_from_candidate_messages(self):
+        response = {
+            "choices": [
+                {
+                    "message": {
+                        "role": "assistant",
+                        "content": json.dumps(
+                            {"notes": "I am interested in studying computing."}
+                        ),
+                    }
+                }
+            ]
+        }
+        candidate_messages = [f"Candidate detail {index}" for index in range(10)]
+        with (
+            patch("app.agent._provider_configured", return_value=True),
+            patch.dict(os.environ, {"CHAT_MODEL": "test-recap-model"}),
+            patch(
+                "app.agent._request_model",
+                new_callable=AsyncMock,
+                return_value=response,
+            ) as request_model,
+        ):
+            recap = asyncio.run(
+                create_preregistration_recap(
+                    candidate_messages,
+                    "Software Engineering",
+                    "en",
+                )
+            )
+
+        self.assertEqual(
+            recap,
+            {
+                "summary": "Review this private draft before saving. It will not be sent to advisers.",
+                "notes": "I am interested in studying computing.",
+            },
+        )
+        request = request_model.await_args
+        self.assertEqual(request.kwargs["response_format"], {"type": "json_object"})
+        recap_input = json.loads(request.args[1][1]["content"])
+        self.assertEqual(recap_input["candidate_messages"], candidate_messages[-8:])
+        self.assertEqual(recap_input["programme_title"], "Software Engineering")
+
+    def test_candidate_can_preview_private_preregistration_recap_without_writing(self):
+        _, candidate_headers = self.candidate_account()
+        program = next(
+            item
+            for item in self.client.get(
+                "/api/programs", headers=candidate_headers
+            ).json()
+            if item["institution"] == "IIT"
+        )
+        conversation = self.client.post(
+            "/api/conversations",
+            headers=candidate_headers,
+            json={"language": "en"},
+        )
+        self.assertEqual(conversation.status_code, 201, conversation.text)
+        conversation_id = conversation.json()["id"]
+        with patch(
+            "app.main.answer_with_agent_tools",
+            new_callable=AsyncMock,
+            return_value=("Tell me about your study goals.", []),
+        ):
+            sent = self.client.post(
+                f"/api/conversations/{conversation_id}/messages",
+                headers=candidate_headers,
+                json={"content": "I enjoy computing and want to study software."},
+            )
+        self.assertEqual(sent.status_code, 201, sent.text)
+
+        with patch(
+            "app.main.create_preregistration_recap",
+            new_callable=AsyncMock,
+            return_value={
+                "summary": "Review this private pre-registration draft.",
+                "notes": "I enjoy computing and want to study software.",
+            },
+        ) as create_recap:
+            response = self.client.post(
+                f"/api/conversations/{conversation_id}/preregistration-recap",
+                headers=candidate_headers,
+                json={"program_id": program["id"]},
+            )
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["program_id"], program["id"])
+        self.assertEqual(
+            create_recap.await_args.args[0],
+            ["I enjoy computing and want to study software."],
+        )
+        self.assertEqual(
+            self.client.get(
+                "/api/preregistrations", headers=candidate_headers
+            ).json(),
+            [],
+        )
+
+        other_candidate_headers = {"Authorization": f"Bearer {self.candidate()}"}
+        hidden = self.client.post(
+            f"/api/conversations/{conversation_id}/preregistration-recap",
+            headers=other_candidate_headers,
+            json={"program_id": program["id"]},
+        )
+        self.assertEqual(hidden.status_code, 404, hidden.text)
+
+        admin_headers = {"Authorization": f"Bearer {self.admin_token}"}
+        forbidden = self.client.post(
+            f"/api/conversations/{conversation_id}/preregistration-recap",
+            headers=admin_headers,
+            json={"program_id": program["id"]},
+        )
+        self.assertEqual(forbidden.status_code, 403, forbidden.text)
+
+    def test_agent_policy_admin_api_has_safe_defaults_and_persists_updates(self):
+        admin_headers = {"Authorization": f"Bearer {self.admin_token}"}
+        candidate_headers = {"Authorization": f"Bearer {self.candidate()}"}
+        default_policy = {
+            "enabled_tools": ["search_official_sources", "search_programs"],
+            "allowed_institutions": ["IIT", "ISB"],
+        }
+        with SessionLocal() as db:
+            existing_policy = db.get(AgentPolicy, 1)
+            if existing_policy is not None:
+                db.delete(existing_policy)
+                db.commit()
+        defaults = self.client.get("/api/admin/agent-policy", headers=admin_headers)
+        self.assertEqual(defaults.status_code, 200, defaults.text)
+        self.assertEqual(defaults.json()["enabled_tools"], default_policy["enabled_tools"])
+        self.assertEqual(
+            defaults.json()["allowed_institutions"],
+            default_policy["allowed_institutions"],
+        )
+        self.assertIsNone(defaults.json()["updated_at"])
+
+        reset = self.client.put(
+            "/api/admin/agent-policy",
+            headers=admin_headers,
+            json=default_policy,
+        )
+        self.assertEqual(reset.status_code, 200, reset.text)
+        current = self.client.get("/api/admin/agent-policy", headers=admin_headers)
+        self.assertEqual(current.status_code, 200, current.text)
+        self.assertEqual(
+            current.json()["enabled_tools"],
+            default_policy["enabled_tools"],
+        )
+        self.assertEqual(
+            current.json()["allowed_institutions"],
+            default_policy["allowed_institutions"],
+        )
+        self.assertIsNotNone(current.json()["updated_by_user_id"])
+
+        forbidden = self.client.get(
+            "/api/admin/agent-policy", headers=candidate_headers
+        )
+        self.assertEqual(forbidden.status_code, 403, forbidden.text)
+
+        update = self.client.put(
+            "/api/admin/agent-policy",
+            headers=admin_headers,
+            json={
+                "enabled_tools": ["search_programs"],
+                "allowed_institutions": ["IIT"],
+            },
+        )
+        self.assertEqual(update.status_code, 200, update.text)
+        self.assertEqual(update.json()["enabled_tools"], ["search_programs"])
+        self.assertEqual(update.json()["allowed_institutions"], ["IIT"])
+        persisted = self.client.get("/api/admin/agent-policy", headers=admin_headers)
+        self.assertEqual(persisted.json()["allowed_institutions"], ["IIT"])
+
+        invalid = self.client.put(
+            "/api/admin/agent-policy",
+            headers=admin_headers,
+            json={
+                "enabled_tools": ["delete_program"],
+                "allowed_institutions": ["IIT"],
+            },
+        )
+        self.assertEqual(invalid.status_code, 422, invalid.text)
+        invalid_institution = self.client.put(
+            "/api/admin/agent-policy",
+            headers=admin_headers,
+            json={
+                "enabled_tools": ["search_programs"],
+                "allowed_institutions": ["OTHER"],
+            },
+        )
+        self.assertEqual(invalid_institution.status_code, 422, invalid_institution.text)
+        duplicate = self.client.put(
+            "/api/admin/agent-policy",
+            headers=admin_headers,
+            json={
+                "enabled_tools": ["search_programs", "search_programs"],
+                "allowed_institutions": ["IIT"],
+            },
+        )
+        self.assertEqual(duplicate.status_code, 422, duplicate.text)
+
+        restored = self.client.put(
+            "/api/admin/agent-policy",
+            headers=admin_headers,
+            json=default_policy,
+        )
+        self.assertEqual(restored.status_code, 200, restored.text)
+        audit = self.client.get(
+            "/api/admin/agent-policy/audit?limit=3", headers=admin_headers
+        )
+        self.assertEqual(audit.status_code, 200, audit.text)
+        self.assertEqual(len(audit.json()), 3)
+        self.assertEqual(
+            audit.json()[0]["previous_enabled_tools"], ["search_programs"]
+        )
+        self.assertEqual(
+            audit.json()[0]["enabled_tools"],
+            ["search_official_sources", "search_programs"],
+        )
+        self.assertEqual(
+            audit.json()[0]["previous_allowed_institutions"], ["IIT"]
+        )
+        self.assertEqual(
+            audit.json()[0]["allowed_institutions"], ["IIT", "ISB"]
+        )
+        self.assertEqual(
+            audit.json()[1]["previous_allowed_institutions"], ["IIT", "ISB"]
+        )
+        self.assertEqual(audit.json()[1]["allowed_institutions"], ["IIT"])
+        self.assertEqual(
+            audit.json()[1]["previous_enabled_tools"],
+            ["search_official_sources", "search_programs"],
+        )
+        self.assertEqual(audit.json()[1]["enabled_tools"], ["search_programs"])
+        self.assertEqual(
+            audit.json()[2]["previous_enabled_tools"],
+            ["search_official_sources", "search_programs"],
+        )
+        self.assertEqual(
+            audit.json()[2]["enabled_tools"],
+            ["search_official_sources", "search_programs"],
+        )
+        self.assertEqual(
+            audit.json()[0]["changed_by_user_id"],
+            restored.json()["updated_by_user_id"],
+        )
+        candidate_audit = self.client.get(
+            "/api/admin/agent-policy/audit", headers=candidate_headers
+        )
+        self.assertEqual(candidate_audit.status_code, 403, candidate_audit.text)
+        oversized_audit = self.client.get(
+            "/api/admin/agent-policy/audit?limit=101", headers=admin_headers
+        )
+        self.assertEqual(oversized_audit.status_code, 422, oversized_audit.text)
+
+    def test_empty_agent_source_allowlist_fails_closed(self):
+        admin_headers = {"Authorization": f"Bearer {self.admin_token}"}
+        default_policy = {
+            "enabled_tools": ["search_official_sources", "search_programs"],
+            "allowed_institutions": ["IIT", "ISB"],
+        }
+        configured = self.client.put(
+            "/api/admin/agent-policy",
+            headers=admin_headers,
+            json={
+                "enabled_tools": ["search_programs", "search_official_sources"],
+                "allowed_institutions": [],
+            },
+        )
+        self.assertEqual(configured.status_code, 200, configured.text)
+        guest = self.client.post("/api/guest/sessions")
+        self.assertEqual(guest.status_code, 201, guest.text)
+        with patch(
+            "app.main.search_chunk_hits",
+            new_callable=AsyncMock,
+            return_value=[],
+        ) as source_search:
+            response = self.client.post(
+                f"/api/guest/sessions/{guest.json()['id']}/messages",
+                headers={"X-Guest-Token": guest.json()["token"]},
+                json={"content": "Tell me about study options."},
+            )
+        self.assertEqual(response.status_code, 201, response.text)
+        self.assertEqual(source_search.await_args.kwargs["institutions"], set())
+        self.assertEqual(response.json()["assistant_message"]["citations"], [])
+        self.assertIn("couldn’t find an official source", response.json()["assistant_message"]["content"])
+        restored = self.client.put(
+            "/api/admin/agent-policy",
+            headers=admin_headers,
+            json=default_policy,
+        )
+        self.assertEqual(restored.status_code, 200, restored.text)
+
+    def test_guest_retrieval_uses_configured_agent_source_allowlist(self):
+        admin_headers = {"Authorization": f"Bearer {self.admin_token}"}
+        default_policy = {
+            "enabled_tools": ["search_official_sources", "search_programs"],
+            "allowed_institutions": ["IIT", "ISB"],
+        }
+        configured = self.client.put(
+            "/api/admin/agent-policy",
+            headers=admin_headers,
+            json={
+                "enabled_tools": ["search_programs"],
+                "allowed_institutions": ["IIT"],
+            },
+        )
+        self.assertEqual(configured.status_code, 200, configured.text)
+        guest = self.client.post("/api/guest/sessions")
+        self.assertEqual(guest.status_code, 201, guest.text)
+        with (
+            patch(
+                "app.main.search_chunk_hits",
+                new_callable=AsyncMock,
+                return_value=[],
+            ) as source_search,
+            patch(
+                "app.main.answer_with_agent_tools",
+                new_callable=AsyncMock,
+                return_value=("A grounded response.", []),
+            ) as agent_answer,
+        ):
+            response = self.client.post(
+                f"/api/guest/sessions/{guest.json()['id']}/messages",
+                headers={"X-Guest-Token": guest.json()["token"]},
+                json={"content": "Tell me about study options."},
+            )
+        self.assertEqual(response.status_code, 201, response.text)
+        self.assertEqual(source_search.await_args.kwargs["institutions"], {"IIT"})
+        self.assertEqual(
+            agent_answer.await_args.kwargs["policy"].allowed_institutions,
+            frozenset({"IIT"}),
+        )
+        restored = self.client.put(
+            "/api/admin/agent-policy",
+            headers=admin_headers,
+            json=default_policy,
+        )
+        self.assertEqual(restored.status_code, 200, restored.text)
 
     def test_agent_sources_exclude_expired_documents(self):
         marker = f"expiredsource{uuid.uuid4().hex}"
@@ -325,6 +933,36 @@ class WorkflowTests(unittest.TestCase):
                 db.commit()
                 hits = asyncio.run(search_chunk_hits(db, marker))
                 self.assertNotIn(document.id, [hit.document.id for hit in hits])
+            finally:
+                db.delete(document)
+                db.commit()
+
+    def test_empty_institution_filter_returns_no_source_hits(self):
+        marker = f"policyfilter{uuid.uuid4().hex}"
+        document = KnowledgeDocument(
+            title="Institution policy filter test",
+            institution="IIT",
+            content=f"This source contains {marker}.",
+            source_url="https://iit.example.test/policy-filter",
+            is_sample=False,
+            status="published",
+            embedding=local_embedding(marker),
+        )
+        with SessionLocal() as db:
+            db.add(document)
+            db.flush()
+            try:
+                chunk_count = asyncio.run(ensure_document_chunks(db, document))
+                self.assertGreater(chunk_count, 0)
+                db.commit()
+                allowed_hits = asyncio.run(
+                    search_chunk_hits(db, marker, institutions={"IIT"})
+                )
+                self.assertIn(document.id, [hit.document.id for hit in allowed_hits])
+                blocked_hits = asyncio.run(
+                    search_chunk_hits(db, marker, institutions=set())
+                )
+                self.assertEqual(blocked_hits, [])
             finally:
                 db.delete(document)
                 db.commit()
@@ -497,6 +1135,146 @@ class WorkflowTests(unittest.TestCase):
         )
         self.assertEqual(review.status_code, 200, review.text)
 
+    def test_equivalence_dossier_requires_consent_and_human_scoped_review(self):
+        candidate_token = self.candidate()
+        candidate_headers = {"Authorization": f"Bearer {candidate_token}"}
+        programs = self.client.get("/api/programs", headers=candidate_headers).json()
+        program = next(item for item in programs if item["institution"] == "IIT")
+        dossier_payload = {
+            "program_id": program["id"],
+            "previous_institution": "Example University",
+            "previous_qualification": "Bachelor of Science",
+            "award_year": "2024",
+            "candidate_notes": "",
+            "subjects": [
+                {
+                    "previous_subject": "Applied Mathematics",
+                    "description": "Calculus and linear algebra",
+                    "credits": 6,
+                    "grade": "A",
+                }
+            ],
+        }
+        created = self.client.post(
+            "/api/equivalence-dossiers",
+            headers=candidate_headers,
+            json=dossier_payload,
+        )
+        self.assertEqual(created.status_code, 201, created.text)
+        dossier = created.json()["dossier"]
+        self.assertEqual(dossier["status"], "draft")
+        self.assertEqual(dossier["subjects"][0]["comparison_outcome"], "unreviewed")
+
+        adviser_headers = {
+            "Authorization": f"Bearer {self.staff_token('demo.iit@smartcampus.example.com')}"
+        }
+        adviser_user = self.client.get("/api/auth/me", headers=adviser_headers).json()
+        other_adviser_headers = {
+            "Authorization": f"Bearer {self.staff_token('demo.isb@smartcampus.example.com')}"
+        }
+        hidden_drafts = self.client.get(
+            "/api/equivalence-dossiers", headers=adviser_headers
+        )
+        self.assertEqual(hidden_drafts.status_code, 200, hidden_drafts.text)
+        self.assertNotIn(dossier["id"], [item["id"] for item in hidden_drafts.json()])
+        other_candidate_headers = {"Authorization": f"Bearer {self.candidate()}"}
+        hidden_from_other_candidate = self.client.put(
+            f"/api/equivalence-dossiers/{dossier['id']}",
+            headers=other_candidate_headers,
+            json=dossier_payload,
+        )
+        self.assertEqual(hidden_from_other_candidate.status_code, 404)
+
+        submit_url = f"/api/equivalence-dossiers/{dossier['id']}/submit"
+        no_consent = self.client.post(
+            submit_url, headers=candidate_headers, json={"consent": False}
+        )
+        self.assertEqual(no_consent.status_code, 422, no_consent.text)
+        submitted = self.client.post(
+            submit_url, headers=candidate_headers, json={"consent": True}
+        )
+        self.assertEqual(submitted.status_code, 200, submitted.text)
+        dossier = submitted.json()["dossier"]
+        self.assertEqual(dossier["status"], "pending_review")
+        self.assertEqual(dossier["subjects"][0]["comparison_outcome"], "unreviewed")
+
+        wrong_institution = self.client.patch(
+            f"/api/equivalence-dossiers/{dossier['id']}/review",
+            headers=other_adviser_headers,
+            json={"status": "needs_information", "reviewer_notes": "Wrong team."},
+        )
+        self.assertEqual(wrong_institution.status_code, 403, wrong_institution.text)
+
+        incomplete_decision = self.client.patch(
+            f"/api/equivalence-dossiers/{dossier['id']}/review",
+            headers=adviser_headers,
+            json={"status": "approved", "reviewer_notes": "Reviewed."},
+        )
+        self.assertEqual(incomplete_decision.status_code, 422, incomplete_decision.text)
+
+        more_information = self.client.patch(
+            f"/api/equivalence-dossiers/{dossier['id']}/review",
+            headers=adviser_headers,
+            json={
+                "status": "needs_information",
+                "reviewer_notes": "Please include the assessment method.",
+            },
+        )
+        self.assertEqual(more_information.status_code, 200, more_information.text)
+        candidate_view = self.client.get(
+            "/api/equivalence-dossiers", headers=candidate_headers
+        )
+        self.assertEqual(
+            candidate_view.json()[0]["reviewer_notes"],
+            "Please include the assessment method.",
+        )
+
+        updated_payload = {
+            **dossier_payload,
+            "subjects": [
+                {
+                    **dossier_payload["subjects"][0],
+                    "description": "Calculus, linear algebra, and assessed coursework",
+                }
+            ],
+        }
+        updated = self.client.put(
+            f"/api/equivalence-dossiers/{dossier['id']}",
+            headers=candidate_headers,
+            json=updated_payload,
+        )
+        self.assertEqual(updated.status_code, 200, updated.text)
+        resubmitted = self.client.post(
+            submit_url, headers=candidate_headers, json={"consent": True}
+        )
+        self.assertEqual(resubmitted.status_code, 200, resubmitted.text)
+        subject_id = resubmitted.json()["dossier"]["subjects"][0]["id"]
+
+        final_review = self.client.patch(
+            f"/api/equivalence-dossiers/{dossier['id']}/review",
+            headers=adviser_headers,
+            json={
+                "status": "approved",
+                "reviewer_notes": "Human academic review completed.",
+                "subject_reviews": [
+                    {
+                        "subject_id": subject_id,
+                        "outcome": "partially_equivalent",
+                        "notes": "Some content overlaps; syllabus depth differs.",
+                    }
+                ],
+            },
+        )
+        self.assertEqual(final_review.status_code, 200, final_review.text)
+        self.assertEqual(final_review.json()["dossier"]["status"], "approved")
+        self.assertEqual(
+            final_review.json()["dossier"]["subjects"][0]["comparison_outcome"],
+            "partially_equivalent",
+        )
+        self.assertEqual(
+            final_review.json()["dossier"]["reviewer_id"], adviser_user["id"]
+        )
+
     def test_preregistration_drafts_are_private_until_submitted_with_consent(self):
         candidate_headers = {"Authorization": f"Bearer {self.candidate()}"}
         updated_profile = self.client.put(
@@ -611,6 +1389,52 @@ class WorkflowTests(unittest.TestCase):
             json={"program_id": program["id"], "notes": "Late change"},
         )
         self.assertEqual(no_longer_editable.status_code, 409)
+
+    def test_expired_program_cannot_be_used_or_submitted_in_preregistration(self):
+        candidate_headers = {"Authorization": f"Bearer {self.candidate()}"}
+        program_data = self.client.get(
+            "/api/programs", headers=candidate_headers
+        ).json()[0]
+        created = self.client.post(
+            "/api/preregistrations",
+            headers=candidate_headers,
+            json={
+                "program_id": program_data["id"],
+                "save_as_draft": True,
+                "notes": "Draft before programme expiry",
+            },
+        )
+        self.assertEqual(created.status_code, 201, created.text)
+        registration_id = created.json()["registration"]["id"]
+
+        with SessionLocal() as db:
+            program = db.get(Program, program_data["id"])
+            original_valid_until = program.valid_until
+            program.valid_until = utc_now() - timedelta(days=1)
+            db.commit()
+        try:
+            recap_conversation = self.client.post(
+                "/api/conversations",
+                headers=candidate_headers,
+                json={"language": "en"},
+            )
+            unavailable = self.client.post(
+                f"/api/conversations/{recap_conversation.json()['id']}/preregistration-recap",
+                headers=candidate_headers,
+                json={"program_id": program_data["id"]},
+            )
+            self.assertEqual(unavailable.status_code, 404, unavailable.text)
+            submission = self.client.post(
+                f"/api/preregistrations/{registration_id}/submit",
+                headers=candidate_headers,
+                json={"consent": True},
+            )
+            self.assertEqual(submission.status_code, 409, submission.text)
+        finally:
+            with SessionLocal() as db:
+                program = db.get(Program, program_data["id"])
+                program.valid_until = original_valid_until
+                db.commit()
 
     def test_questionnaire_is_advisory_and_cannot_be_submitted_twice(self):
         token = self.candidate()

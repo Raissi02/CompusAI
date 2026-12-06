@@ -16,6 +16,8 @@ from pydantic import (
 
 
 Role = Literal["candidate", "academic_iit", "academic_isb", "interviewer", "director", "admin"]
+AgentToolName = Literal["search_programs", "search_official_sources"]
+InstitutionName = Literal["IIT", "ISB"]
 
 
 class RegisterRequest(BaseModel):
@@ -27,6 +29,25 @@ class RegisterRequest(BaseModel):
 class LoginRequest(BaseModel):
     email: EmailStr
     password: str = Field(min_length=1, max_length=128)
+
+
+class AgentPolicyInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    enabled_tools: list[AgentToolName] = Field(max_length=2)
+    allowed_institutions: list[InstitutionName] = Field(max_length=2)
+
+    @field_validator("enabled_tools", "allowed_institutions")
+    @classmethod
+    def reject_duplicate_policy_values(cls, values: list[str]) -> list[str]:
+        if len(values) != len(set(values)):
+            raise ValueError("Policy values must not contain duplicates.")
+        return values
+
+
+class AgentPolicyResponse(AgentPolicyInput):
+    updated_at: datetime | None = None
+    updated_by_user_id: int | None = None
 
 
 class GuestMessageInput(BaseModel):
@@ -175,6 +196,12 @@ class MessageInput(BaseModel):
     content: str = Field(min_length=1, max_length=5000)
 
 
+class PreregistrationRecapInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    program_id: int = Field(gt=0)
+
+
 class RegistrationInput(BaseModel):
     program_id: int
     consent: bool = False
@@ -212,6 +239,98 @@ class QuizSubmission(BaseModel):
 class ReviewInput(BaseModel):
     status: Literal["needs_information", "approved", "rejected"]
     notes: str = Field(default="", max_length=2000)
+
+
+class EquivalenceDossierSubjectInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    previous_subject: str = Field(min_length=2, max_length=160)
+    description: str = Field(default="", max_length=2000)
+    credits: Decimal | None = Field(default=None, gt=0, max_digits=8, decimal_places=2)
+    grade: str = Field(default="", max_length=80)
+
+    @field_validator("previous_subject", "description", "grade")
+    @classmethod
+    def trim_subject_fields(cls, value: str) -> str:
+        normalized = " ".join(value.split())
+        if not normalized and value:
+            raise ValueError("Subject details cannot contain only whitespace.")
+        return normalized
+
+
+class EquivalenceDossierInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    program_id: int
+    previous_institution: str = Field(min_length=2, max_length=160)
+    previous_qualification: str = Field(min_length=2, max_length=160)
+    award_year: str | None = Field(default=None, max_length=32)
+    candidate_notes: str = Field(default="", max_length=2000)
+    subjects: list[EquivalenceDossierSubjectInput] = Field(min_length=1, max_length=40)
+
+    @field_validator("previous_institution", "previous_qualification")
+    @classmethod
+    def require_dossier_identity(cls, value: str) -> str:
+        normalized = " ".join(value.split())
+        if not normalized:
+            raise ValueError("Dossier details cannot contain only whitespace.")
+        return normalized
+
+    @field_validator("award_year")
+    @classmethod
+    def trim_award_year(cls, value: str | None) -> str | None:
+        normalized = " ".join(value.split()) if value is not None else None
+        return normalized or None
+
+    @field_validator("candidate_notes")
+    @classmethod
+    def trim_candidate_notes(cls, value: str) -> str:
+        return " ".join(value.split())
+
+
+class EquivalenceDossierSubmit(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    consent: bool
+
+class EquivalenceSubjectReviewInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    subject_id: int = Field(gt=0)
+    matched_subject_id: int | None = Field(default=None, gt=0)
+    outcome: Literal["equivalent", "partially_equivalent", "not_equivalent", "not_comparable"]
+    notes: str = Field(min_length=1, max_length=2000)
+
+    @field_validator("notes")
+    @classmethod
+    def trim_notes(cls, value: str) -> str:
+        normalized = value.strip()
+        if not normalized:
+            raise ValueError("A note is required for each subject comparison.")
+        return normalized
+
+
+class EquivalenceDossierReviewInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    status: Literal["needs_information", "approved", "rejected"]
+    reviewer_notes: str = Field(min_length=1, max_length=2000)
+    subject_reviews: list[EquivalenceSubjectReviewInput] = Field(default_factory=list, max_length=40)
+
+    @field_validator("reviewer_notes")
+    @classmethod
+    def trim_reviewer_notes(cls, value: str) -> str:
+        normalized = value.strip()
+        if not normalized:
+            raise ValueError("Reviewer notes cannot be blank.")
+        return normalized
+
+    @model_validator(mode="after")
+    def reject_duplicate_subject_reviews(self) -> "EquivalenceDossierReviewInput":
+        ids = [review.subject_id for review in self.subject_reviews]
+        if len(ids) != len(set(ids)):
+            raise ValueError("Each dossier subject can only be reviewed once per submission.")
+        return self
 
 
 class AppointmentInput(BaseModel):

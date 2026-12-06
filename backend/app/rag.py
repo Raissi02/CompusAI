@@ -267,6 +267,8 @@ async def search_chunk_hits(
     institutions: set[str] | None = None,
     limit: int = 4,
 ) -> list[ChunkHit]:
+    if institutions is not None and not institutions:
+        return []
     statement = (
         select(DocumentChunk)
         .join(DocumentChunk.document)
@@ -276,7 +278,7 @@ async def search_chunk_hits(
             or_(KnowledgeDocument.valid_until.is_(None), KnowledgeDocument.valid_until > utc_now())
         )
     )
-    if institutions:
+    if institutions is not None:
         statement = statement.where(DocumentChunk.institution.in_(institutions))
     vector = await embed(query)
     if not IS_SQLITE:

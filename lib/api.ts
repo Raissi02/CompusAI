@@ -89,6 +89,72 @@ export interface Registration {
   created_at: string;
 }
 
+export interface PreregistrationRecap {
+  program_id: number;
+  program_title: string;
+  summary: string;
+  notes: string;
+}
+
+export type EquivalenceDossierStatus =
+  | "draft"
+  | "pending_review"
+  | "needs_information"
+  | "approved"
+  | "rejected";
+
+export type EquivalenceOutcome =
+  | "unreviewed"
+  | "equivalent"
+  | "partially_equivalent"
+  | "not_equivalent"
+  | "not_comparable";
+
+export interface EquivalenceDossierSubject {
+  id: number;
+  previous_subject: string;
+  description: string;
+  credits: number | null;
+  grade: string;
+  matched_subject_id: number | null;
+  comparison_outcome: EquivalenceOutcome;
+  reviewer_notes: string;
+}
+
+export interface EquivalenceDossier {
+  id: number;
+  candidate: Pick<User, "id" | "name" | "email">;
+  program: Program;
+  target_subjects: { id: number; name: string }[];
+  previous_institution: string;
+  previous_qualification: string;
+  award_year: string | null;
+  candidate_notes: string;
+  status: EquivalenceDossierStatus;
+  consent_at: string | null;
+  submitted_at: string | null;
+  reviewer_id: number | null;
+  reviewer_notes: string;
+  reviewed_at: string | null;
+  created_at: string;
+  updated_at: string;
+  subjects: EquivalenceDossierSubject[];
+}
+
+export interface EquivalenceDossierInput {
+  program_id: number;
+  previous_institution: string;
+  previous_qualification: string;
+  award_year: string | null;
+  candidate_notes: string;
+  subjects: {
+    previous_subject: string;
+    description: string;
+    credits: number | null;
+    grade: string;
+  }[];
+}
+
 export interface Message {
   id: number;
   sender: "candidate" | "assistant";

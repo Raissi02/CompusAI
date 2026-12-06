@@ -42,10 +42,14 @@ import {
   AdmissionRequirementInput,
   Appointment,
   CandidateRecord,
+  EquivalenceDossier,
+  EquivalenceDossierInput,
+  EquivalenceOutcome,
   jsonBody,
   Message,
   Program,
   Profile,
+  PreregistrationRecap,
   Questionnaire,
   Registration,
   Role,
@@ -572,12 +576,18 @@ function ProgramList({
 function ChatView({
   programs,
   profile,
-  onRefreshProfile,
+  registrations,
+  appointments,
+  onRefresh,
+  onToast,
   onEditProfile,
 }: {
   programs: Program[];
   profile: Profile;
-  onRefreshProfile: () => Promise<void>;
+  registrations: Registration[];
+  appointments: Appointment[];
+  onRefresh: () => Promise<void>;
+  onToast: (message: string) => void;
   onEditProfile: () => void;
 }) {
   const [conversationId, setConversationId] = useState<number | null>(null);
@@ -588,7 +598,16 @@ function ChatView({
   const [audioBusy, setAudioBusy] = useState(false);
   const [recommendations, setRecommendations] = useState<Recommendation[]>([]);
   const [recommendationNote, setRecommendationNote] = useState("");
+  const [workflowProgramId, setWorkflowProgramId] = useState<number | "">("");
+  const [workflowNotes, setWorkflowNotes] = useState("");
+  const [workflowReviewOpen, setWorkflowReviewOpen] = useState(false);
+  const [workflowBusy, setWorkflowBusy] = useState(false);
+  const [recapBusy, setRecapBusy] = useState(false);
+  const [workflowRecap, setWorkflowRecap] = useState<PreregistrationRecap | null>(null);
+  const [workflowError, setWorkflowError] = useState("");
+  const [appointmentError, setAppointmentError] = useState("");
   const bottomRef = useRef<HTMLDivElement>(null);
+  const recapRequestId = useRef(0);
 
   useEffect(() => {
     void api<Array<{ id: number; messages: Message[] }>>("/api/conversations")
@@ -615,6 +634,13 @@ function ChatView({
     return response.id;
   }
 
+  function invalidateWorkflowRecap() {
+    recapRequestId.current += 1;
+    setRecapBusy(false);
+    setWorkflowRecap(null);
+    setWorkflowReviewOpen(false);
+  }
+
   async function send(event: FormEvent) {
     event.preventDefault();
     const content = draft.trim();
@@ -622,6 +648,7 @@ function ChatView({
     setBusy(true);
     setError("");
     setDraft("");
+    invalidateWorkflowRecap();
     try {
       let id = conversationId;
       if (!id) id = await startConversation();
@@ -630,12 +657,96 @@ function ChatView({
         { method: "POST", body: jsonBody({ content }) },
       );
       setMessages((current) => [...current, result.candidate_message, result.assistant_message]);
-      await onRefreshProfile();
+      await onRefresh();
     } catch (caught) {
       setDraft(content);
       setError(messageOf(caught));
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function generateWorkflowRecap() {
+    if (busy || !conversationId || workflowProgramId === "") return;
+    const requestId = ++recapRequestId.current;
+    setRecapBusy(true);
+    setWorkflowError("");
+    try {
+      const recap = await api<PreregistrationRecap>(
+        `/api/conversations/${conversationId}/preregistration-recap`,
+        {
+          method: "POST",
+          body: jsonBody({ program_id: workflowProgramId }),
+        },
+      );
+      if (requestId !== recapRequestId.current) return;
+      setWorkflowRecap(recap);
+      setWorkflowNotes(recap.notes);
+      setWorkflowReviewOpen(true);
+    } catch (caught) {
+      if (requestId === recapRequestId.current) {
+        setWorkflowError(messageOf(caught));
+      }
+    } finally {
+      if (requestId === recapRequestId.current) {
+        setRecapBusy(false);
+      }
+    }
+  }
+
+  async function saveWorkflowDraft() {
+    if (workflowProgramId === "") return;
+    setWorkflowBusy(true);
+    setWorkflowError("");
+    try {
+      const existingDraft = registrations.find(
+        (registration) =>
+          registration.program.id === workflowProgramId &&
+          registration.status === "draft",
+      );
+      if (existingDraft) {
+        await api(`/api/preregistrations/${existingDraft.id}/draft`, {
+          method: "PUT",
+          body: jsonBody({ program_id: workflowProgramId, notes: workflowNotes }),
+        });
+      } else {
+        await api("/api/preregistrations", {
+          method: "POST",
+          body: jsonBody({
+            program_id: workflowProgramId,
+            notes: workflowNotes,
+            consent: false,
+            save_as_draft: true,
+          }),
+        });
+      }
+      setWorkflowReviewOpen(false);
+      setWorkflowProgramId("");
+      setWorkflowNotes("");
+      await onRefresh();
+      onToast("Private draft saved. Review and submit it when you are ready.");
+      window.dispatchEvent(new CustomEvent("smartcampus:navigate", { detail: "journey" }));
+    } catch (caught) {
+      setWorkflowError(messageOf(caught));
+    } finally {
+      setWorkflowBusy(false);
+    }
+  }
+
+  async function respondToProposedAppointment(
+    appointmentId: number,
+    action: "confirm" | "decline",
+  ) {
+    setWorkflowBusy(true);
+    setAppointmentError("");
+    try {
+      await api(`/api/appointments/${appointmentId}?action=${action}`, { method: "PATCH" });
+      await onRefresh();
+      onToast(action === "confirm" ? "Appointment confirmed." : "Appointment declined.");
+    } catch (caught) {
+      setAppointmentError(messageOf(caught));
+    } finally {
+      setWorkflowBusy(false);
     }
   }
 
@@ -668,6 +779,14 @@ function ChatView({
       setBusy(false);
     }
   }
+
+  const selectedWorkflowProgram =
+    workflowProgramId === ""
+      ? undefined
+      : programs.find((program) => program.id === workflowProgramId);
+  const pendingAppointments = appointments.filter(
+    (appointment) => appointment.status === "proposed",
+  );
 
   return (
     <div className="workspace-grid conversation-layout">
@@ -735,6 +854,130 @@ function ChatView({
           <Button variant="soft" onClick={onEditProfile}>Edit my profile</Button>
         </Card>
         <Card className="aside-card">
+          <Text size="1" weight="bold" color="gray">GUIDED NEXT STEPS</Text>
+          <Heading size="4">Prepare a pre-registration</Heading>
+          <Text size="2" color="gray">
+            Discuss your plans with the guide, then create a recap from your recent chat. Review and edit it before
+            saving a private draft; submission to advisers requires separate consent.
+          </Text>
+          <div className="stack-form">
+            <Field label="Programme" id="assistant-registration-programme">
+              <Select.Root
+                value={workflowProgramId === "" ? "" : String(workflowProgramId)}
+                onValueChange={(value) => {
+                  setWorkflowProgramId(Number(value));
+                  invalidateWorkflowRecap();
+                }}
+              >
+                <Select.Trigger id="assistant-registration-programme" placeholder="Choose a programme" />
+                <Select.Content>
+                  {programs.map((program) => (
+                    <Select.Item key={program.id} value={String(program.id)}>
+                      {program.institution} / {program.title}{program.is_sample ? " / sample" : ""}
+                    </Select.Item>
+                  ))}
+                </Select.Content>
+              </Select.Root>
+            </Field>
+            <Field label="Note for the adviser (optional)" id="assistant-registration-notes">
+              <TextArea
+                id="assistant-registration-notes"
+                rows={2}
+                maxLength={2000}
+                value={workflowNotes}
+                onChange={(event) => {
+                  setWorkflowNotes(event.target.value);
+                  invalidateWorkflowRecap();
+                }}
+              />
+            </Field>
+            <Button
+              type="button"
+              variant="soft"
+              onClick={() => void generateWorkflowRecap()}
+              disabled={busy || recapBusy || workflowBusy || !conversationId || workflowProgramId === ""}
+            >
+              {recapBusy ? "Preparing recap…" : "Generate recap from this conversation"}
+            </Button>
+            {!conversationId && (
+              <Text size="1" color="gray">Start a conversation and share relevant details before requesting a recap.</Text>
+            )}
+            {workflowReviewOpen && workflowProgramId !== "" && (
+              <div className="review-block stack-form" aria-live="polite">
+                <Text size="2" weight="bold">Review this private draft</Text>
+                {workflowRecap && <Text size="2">{workflowRecap.summary}</Text>}
+                <Text size="2">
+                  {selectedWorkflowProgram
+                    ? `${selectedWorkflowProgram.institution} / ${selectedWorkflowProgram.title}${selectedWorkflowProgram.is_sample ? " / sample information" : ""}`
+                    : "The selected programme is no longer available"}
+                  {workflowNotes.trim() ? ` — ${workflowNotes.trim()}` : " — no note added"}
+                </Text>
+                <Button
+                  type="button"
+                  onClick={() => void saveWorkflowDraft()}
+                  disabled={workflowBusy || recapBusy}
+                >
+                  {workflowBusy ? "Saving…" : "Confirm and save private draft"}
+                </Button>
+              </div>
+            )}
+            {!workflowReviewOpen && (
+              <Button
+                type="button"
+                variant="soft"
+                onClick={() => {
+                  setWorkflowError("");
+                  setWorkflowReviewOpen(true);
+                }}
+                disabled={workflowBusy || workflowProgramId === ""}
+              >
+                Review draft
+              </Button>
+            )}
+          </div>
+          {workflowError && <p className="inline-error" role="alert">{workflowError}</p>}
+        </Card>
+        <Card className="aside-card">
+          <Heading size="4">Appointment updates</Heading>
+          <Text size="2" color="gray">
+            Confirm or decline a time already proposed by your coordinator. This does not book a new appointment.
+          </Text>
+          {pendingAppointments.length === 0 ? (
+            <Text size="2" color="gray">There are no proposed appointment times waiting for your response.</Text>
+          ) : pendingAppointments.map((appointment) => (
+              <div className="review-block stack-form" key={appointment.id}>
+                <Text size="2" weight="bold">
+                  {new Date(appointment.starts_at).toLocaleString()} ({appointment.duration_minutes} min)
+                </Text>
+                <Text size="1" color="gray">
+                  {appointment.mode === "online" ? "Online" : "On campus"}
+                  {appointment.location ? ` / ${appointment.location}` : ""}
+                  {appointment.notes ? ` / ${appointment.notes}` : ""}
+                </Text>
+                <Flex gap="2" wrap="wrap">
+                  <Button
+                    type="button"
+                    size="1"
+                    onClick={() => void respondToProposedAppointment(appointment.id, "confirm")}
+                    disabled={workflowBusy}
+                  >
+                    Confirm time
+                  </Button>
+                  <Button
+                    type="button"
+                    size="1"
+                    variant="soft"
+                    onClick={() => void respondToProposedAppointment(appointment.id, "decline")}
+                    disabled={workflowBusy}
+                  >
+                    Decline
+                  </Button>
+                </Flex>
+              </div>
+            ))}
+          {appointmentError && <p className="inline-error" role="alert">{appointmentError}</p>}
+        </Card>
+        <Card className="aside-card">
           <Flex justify="between" align="center" gap="3">
             <div><Heading size="4">Explore a shortlist</Heading><Text size="2" color="gray">Based on your profile and published catalogue details.</Text></div>
             <Button variant="soft" onClick={recommend} disabled={busy}>Find options</Button>
@@ -751,7 +994,7 @@ function ChatView({
       </aside>
       <section className="profile-editor" id="profile-editor" data-scroll-story-item>
         <div><Heading size="4">Your profile</Heading><Text size="2" color="gray">You can edit or remove these details at any time.</Text></div>
-        <ProfileForm profile={profile} onSave={async (value) => { await api("/api/profile", { method: "PUT", body: jsonBody(value) }); await onRefreshProfile(); }} />
+        <ProfileForm profile={profile} onSave={async (value) => { await api("/api/profile", { method: "PUT", body: jsonBody(value) }); await onRefresh(); }} />
       </section>
       {programs.length === 0 && <Text size="1" color="gray">Ask an administrator to add programme sources before relying on catalogue answers.</Text>}
     </div>
@@ -761,6 +1004,7 @@ function ChatView({
 function CandidateJourney({
   programs,
   registrations,
+  equivalenceDossiers,
   appointments,
   notifications,
   onRefresh,
@@ -768,6 +1012,7 @@ function CandidateJourney({
 }: {
   programs: Program[];
   registrations: Registration[];
+  equivalenceDossiers: EquivalenceDossier[];
   appointments: Appointment[];
   notifications: { id: number; subject: string; delivery_status: string; error: string; created_at: string }[];
   onRefresh: () => Promise<void>;
@@ -781,6 +1026,17 @@ function CandidateJourney({
   const [answers, setAnswers] = useState<Record<string, unknown>>({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [equivalenceProgramId, setEquivalenceProgramId] = useState<number | "">("");
+  const [previousInstitution, setPreviousInstitution] = useState("");
+  const [previousQualification, setPreviousQualification] = useState("");
+  const [awardYear, setAwardYear] = useState("");
+  const [equivalenceNotes, setEquivalenceNotes] = useState("");
+  const [equivalenceSubjects, setEquivalenceSubjects] = useState<
+    EquivalenceDossierInput["subjects"]
+  >([{ previous_subject: "", description: "", credits: null, grade: "" }]);
+  const [equivalenceConsent, setEquivalenceConsent] = useState(false);
+  const [editingEquivalenceId, setEditingEquivalenceId] = useState<number | null>(null);
+  const [equivalenceError, setEquivalenceError] = useState("");
 
   function resetRegistrationForm() {
     setSelectedProgram("");
@@ -795,6 +1051,112 @@ function CandidateJourney({
     setNotes(registration.notes);
     setEditingRegistrationId(registration.id);
     document.getElementById("registration-form")?.scrollIntoView({ behavior: "smooth" });
+  }
+
+  function resetEquivalenceForm() {
+    setEquivalenceProgramId("");
+    setPreviousInstitution("");
+    setPreviousQualification("");
+    setAwardYear("");
+    setEquivalenceNotes("");
+    setEquivalenceSubjects([
+      { previous_subject: "", description: "", credits: null, grade: "" },
+    ]);
+    setEquivalenceConsent(false);
+    setEditingEquivalenceId(null);
+    setEquivalenceError("");
+  }
+
+  function editEquivalenceDossier(dossier: EquivalenceDossier) {
+    setEquivalenceProgramId(dossier.program.id);
+    setPreviousInstitution(dossier.previous_institution);
+    setPreviousQualification(dossier.previous_qualification);
+    setAwardYear(dossier.award_year ?? "");
+    setEquivalenceNotes(dossier.candidate_notes);
+    setEquivalenceSubjects(
+      dossier.subjects.map((subject) => ({
+        previous_subject: subject.previous_subject,
+        description: subject.description,
+        credits: subject.credits,
+        grade: subject.grade,
+      })),
+    );
+    setEquivalenceConsent(false);
+    setEditingEquivalenceId(dossier.id);
+    document.getElementById("equivalence-form")?.scrollIntoView({ behavior: "smooth" });
+  }
+
+  function updateEquivalenceSubject(
+    index: number,
+    patch: Partial<EquivalenceDossierInput["subjects"][number]>,
+  ) {
+    setEquivalenceSubjects((current) =>
+      current.map((subject, subjectIndex) =>
+        subjectIndex === index ? { ...subject, ...patch } : subject,
+      ),
+    );
+  }
+
+  async function persistEquivalenceDraft() {
+    if (equivalenceProgramId === "") {
+      throw new Error("Choose a programme for the equivalence review.");
+    }
+    const payload: EquivalenceDossierInput = {
+      program_id: equivalenceProgramId,
+      previous_institution: previousInstitution,
+      previous_qualification: previousQualification,
+      award_year: awardYear.trim() || null,
+      candidate_notes: equivalenceNotes,
+      subjects: equivalenceSubjects,
+    };
+    if (editingEquivalenceId !== null) {
+      await api(`/api/equivalence-dossiers/${editingEquivalenceId}`, {
+        method: "PUT",
+        body: jsonBody(payload),
+      });
+      return editingEquivalenceId;
+    }
+    const result = await api<{ dossier: EquivalenceDossier }>("/api/equivalence-dossiers", {
+      method: "POST",
+      body: jsonBody(payload),
+    });
+    setEditingEquivalenceId(result.dossier.id);
+    return result.dossier.id;
+  }
+
+  async function saveEquivalenceDraft() {
+    setEquivalenceError("");
+    setBusy(true);
+    try {
+      await persistEquivalenceDraft();
+      resetEquivalenceForm();
+      await onRefresh();
+      onToast("Equivalence dossier saved privately as a draft.");
+    } catch (caught) {
+      setEquivalenceError(messageOf(caught));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function submitEquivalenceDossier(event: FormEvent) {
+    event.preventDefault();
+    setEquivalenceError("");
+    setBusy(true);
+    try {
+      const dossierId = await persistEquivalenceDraft();
+      await api(`/api/equivalence-dossiers/${dossierId}/submit`, {
+        method: "POST",
+        body: jsonBody({ consent: equivalenceConsent }),
+      });
+      resetEquivalenceForm();
+      await onRefresh();
+      onToast("Equivalence dossier submitted for human academic review.");
+    } catch (caught) {
+      setEquivalenceError(messageOf(caught));
+    } finally {
+      setBusy(false);
+    }
   }
 
   async function saveDraft() {
@@ -942,6 +1304,88 @@ function CandidateJourney({
               ))}
             </div>
           ) : <div className="empty-state"><Text weight="bold">No pre-registration requests yet</Text><Text size="2" color="gray">When you are ready, choose a programme above to start.</Text></div>}
+        </section>
+
+        <section className="journey-section">
+          <div className="section-title">
+            <div>
+              <Heading size="5">Equivalence review</Heading>
+              <Text size="2" color="gray">Share previous-study details for a human academic comparison. No automatic equivalency decision is made.</Text>
+            </div>
+            <Badge color="gray" variant="soft">Human review</Badge>
+          </div>
+          <form id="equivalence-form" className="stack-form" onSubmit={submitEquivalenceDossier}>
+            <Field label="Target programme" id="equivalence-programme">
+              <Select.Root value={equivalenceProgramId ? String(equivalenceProgramId) : ""} onValueChange={(value) => setEquivalenceProgramId(Number(value))}>
+                <Select.Trigger id="equivalence-programme" placeholder="Choose a programme" />
+                <Select.Content>{programs.map((program) => <Select.Item key={program.id} value={String(program.id)}>{program.institution} / {program.title}{program.is_sample ? " / sample" : ""}</Select.Item>)}</Select.Content>
+              </Select.Root>
+            </Field>
+            <Field label="Previous institution" id="equivalence-institution">
+              <TextField.Root id="equivalence-institution" required minLength={2} maxLength={160} value={previousInstitution} onChange={(event) => setPreviousInstitution(event.target.value)} />
+            </Field>
+            <Field label="Previous qualification" id="equivalence-qualification">
+              <TextField.Root id="equivalence-qualification" required minLength={2} maxLength={160} value={previousQualification} onChange={(event) => setPreviousQualification(event.target.value)} />
+            </Field>
+            <Field label="Award year (optional)" id="equivalence-year">
+              <TextField.Root id="equivalence-year" maxLength={32} value={awardYear} onChange={(event) => setAwardYear(event.target.value)} />
+            </Field>
+            <Field label="Notes for the academic reviewer (optional)" id="equivalence-notes">
+              <TextArea id="equivalence-notes" rows={2} maxLength={2000} value={equivalenceNotes} onChange={(event) => setEquivalenceNotes(event.target.value)} />
+            </Field>
+            <div className="stack-form">
+              <div className="section-title"><div><Heading size="3">Previous subjects</Heading><Text size="1" color="gray">List the subjects you completed. Attachments are not supported yet.</Text></div><Button type="button" size="1" variant="soft" onClick={() => setEquivalenceSubjects([...equivalenceSubjects, { previous_subject: "", description: "", credits: null, grade: "" }])} disabled={busy || equivalenceSubjects.length >= 40}>Add subject</Button></div>
+              {equivalenceSubjects.map((subject, index) => (
+                <div className="review-block stack-form" key={index}>
+                  <Field label={`Subject ${index + 1}`} id={`equivalence-subject-${index}`}>
+                    <TextField.Root id={`equivalence-subject-${index}`} required minLength={2} maxLength={160} value={subject.previous_subject} onChange={(event) => updateEquivalenceSubject(index, { previous_subject: event.target.value })} />
+                  </Field>
+                  <Field label="Description or syllabus summary" id={`equivalence-description-${index}`}>
+                    <TextArea id={`equivalence-description-${index}`} rows={2} maxLength={2000} value={subject.description} onChange={(event) => updateEquivalenceSubject(index, { description: event.target.value })} />
+                  </Field>
+                  <Field label="Credits (optional)" id={`equivalence-credits-${index}`}>
+                    <TextField.Root id={`equivalence-credits-${index}`} type="number" min="0.01" step="0.01" value={subject.credits ?? ""} onChange={(event) => updateEquivalenceSubject(index, { credits: event.target.value ? Number(event.target.value) : null })} />
+                  </Field>
+                  <Field label="Grade (optional)" id={`equivalence-grade-${index}`}>
+                    <TextField.Root id={`equivalence-grade-${index}`} maxLength={80} value={subject.grade} onChange={(event) => updateEquivalenceSubject(index, { grade: event.target.value })} />
+                  </Field>
+                  {equivalenceSubjects.length > 1 && <Button type="button" size="1" variant="soft" color="gray" onClick={() => setEquivalenceSubjects(equivalenceSubjects.filter((_, subjectIndex) => subjectIndex !== index))} disabled={busy}>Remove subject</Button>}
+                </div>
+              ))}
+            </div>
+            <label className="consent-row">
+              <Checkbox checked={equivalenceConsent} onCheckedChange={(checked) => setEquivalenceConsent(checked === true)} />
+              <Text size="2">I consent to sharing these prior-study details with the academic team for human review.</Text>
+            </label>
+            {equivalenceError && <p className="inline-error" role="alert">{equivalenceError}</p>}
+            <Flex gap="2">
+              <Button type="button" variant="soft" onClick={() => void saveEquivalenceDraft()} disabled={busy || !equivalenceProgramId}>{busy ? "Saving…" : "Save private draft"}</Button>
+              {editingEquivalenceId !== null && <Button type="button" variant="soft" onClick={resetEquivalenceForm} disabled={busy}>Cancel editing</Button>}
+              <Button type="submit" disabled={busy || !equivalenceProgramId || !equivalenceConsent}>{busy ? "Submitting…" : editingEquivalenceId !== null ? "Update and resubmit" : "Submit for human review"}</Button>
+            </Flex>
+          </form>
+          <div className="journey-list">
+            {equivalenceDossiers.map((dossier) => (
+              <article className="journey-row" key={dossier.id}>
+                <div>
+                  <Text weight="bold" size="2">{dossier.program.title}</Text>
+                  <Text as="p" size="1" color="gray">{dossier.previous_qualification} / {dossier.previous_institution}{dossier.award_year ? ` / ${dossier.award_year}` : ""}</Text>
+                  {dossier.reviewer_notes && <Text as="p" size="2">Reviewer: {dossier.reviewer_notes}</Text>}
+                  {dossier.subjects.map((subject) => (
+                    <Text as="p" size="1" color="gray" key={subject.id}>
+                      {subject.previous_subject}: {subject.comparison_outcome.replace(/_/g, " ")}
+                      {subject.reviewer_notes ? ` / ${subject.reviewer_notes}` : ""}
+                    </Text>
+                  ))}
+                </div>
+                <StatusBadge value={dossier.status} />
+                {(dossier.status === "draft" || dossier.status === "needs_information") && (
+                  <Button size="1" variant="soft" onClick={() => editEquivalenceDossier(dossier)} disabled={busy}>Edit dossier</Button>
+                )}
+              </article>
+            ))}
+            {equivalenceDossiers.length === 0 && <div className="empty-state"><Text size="2" color="gray">No equivalence dossiers yet. Drafts remain private until you consent and submit them.</Text></div>}
+          </div>
         </section>
 
         {questionnaire && (
@@ -1303,6 +1747,7 @@ function CandidateWorkspace({
   shortlistedIds,
   onToggleShortlist,
   registrations,
+  equivalenceDossiers,
   appointments,
   notifications,
   onRefresh,
@@ -1316,6 +1761,7 @@ function CandidateWorkspace({
   shortlistedIds: number[];
   onToggleShortlist: (programId: number) => void;
   registrations: Registration[];
+  equivalenceDossiers: EquivalenceDossier[];
   appointments: Appointment[];
   notifications: { id: number; subject: string; delivery_status: string; error: string; created_at: string }[];
   onRefresh: () => Promise<void>;
@@ -1416,7 +1862,19 @@ function CandidateWorkspace({
       setRecommendationError(messageOf(error));
     }
   }
-  if (view === "conversation") return <ChatView programs={programs} profile={profile} onRefreshProfile={onRefresh} onEditProfile={onEditProfile} />;
+  if (view === "conversation") {
+    return (
+      <ChatView
+        programs={programs}
+        profile={profile}
+        registrations={registrations}
+        appointments={appointments}
+        onRefresh={onRefresh}
+        onToast={onToast}
+        onEditProfile={onEditProfile}
+      />
+    );
+  }
   if (view === "programmes") {
     return (
       <>
@@ -1492,7 +1950,7 @@ function CandidateWorkspace({
     );
   }
   if (view === "journey") {
-    return <><section className="page-intro"><div><Text size="2" color="gray">Candidate workspace</Text><Heading size="7">Your next steps</Heading><Text as="p" size="3" color="gray">Manage pre-registration, interview preparation, and updates in one place.</Text></div></section><CandidateJourney programs={programs} registrations={registrations} appointments={appointments} notifications={notifications} onRefresh={onRefresh} onToast={onToast} /></>;
+    return <><section className="page-intro"><div><Text size="2" color="gray">Candidate workspace</Text><Heading size="7">Your next steps</Heading><Text as="p" size="3" color="gray">Manage pre-registration, equivalence review, interview preparation, and updates in one place.</Text></div></section><CandidateJourney programs={programs} registrations={registrations} equivalenceDossiers={equivalenceDossiers} appointments={appointments} notifications={notifications} onRefresh={onRefresh} onToast={onToast} /></>;
   }
   return (
     <ScrollStory className="candidate-overview scroll-story">
@@ -1541,12 +1999,200 @@ function CandidateWorkspace({
   );
 }
 
+function EquivalenceReviewCard({
+  dossier,
+  onRefresh,
+}: {
+  dossier: EquivalenceDossier;
+  onRefresh: () => Promise<void>;
+}) {
+  type SubjectReviewDraft = {
+    outcome: EquivalenceOutcome;
+    targetSubjectId: number | "";
+    notes: string;
+  };
+  const [status, setStatus] = useState<"needs_information" | "approved" | "rejected">("needs_information");
+  const [reviewerNotes, setReviewerNotes] = useState("");
+  const [subjectReviews, setSubjectReviews] = useState<Record<number, SubjectReviewDraft>>(() =>
+    dossier.subjects.reduce<Record<number, SubjectReviewDraft>>((reviews, subject) => {
+      reviews[subject.id] = {
+        outcome: subject.comparison_outcome,
+        targetSubjectId: subject.matched_subject_id ?? "",
+        notes: subject.reviewer_notes,
+      };
+      return reviews;
+    }, {}),
+  );
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  async function submitReview(event: FormEvent) {
+    event.preventDefault();
+    setError("");
+    const reviewedSubjects = dossier.subjects.filter(
+      (subject) => subjectReviews[subject.id]?.outcome !== "unreviewed",
+    );
+    if (status !== "needs_information" && reviewedSubjects.length !== dossier.subjects.length) {
+      setError("Record a human comparison for every submitted subject before a final decision.");
+      return;
+    }
+    if (
+      reviewedSubjects.some(
+        (subject) => !subjectReviews[subject.id]?.notes.trim(),
+      )
+    ) {
+      setError("Add a note for each subject comparison.");
+      return;
+    }
+    setBusy(true);
+    try {
+      await api(`/api/equivalence-dossiers/${dossier.id}/review`, {
+        method: "PATCH",
+        body: jsonBody({
+          status,
+          reviewer_notes: reviewerNotes,
+          subject_reviews: reviewedSubjects.map((subject) => ({
+            subject_id: subject.id,
+            matched_subject_id: subjectReviews[subject.id].targetSubjectId || null,
+            outcome: subjectReviews[subject.id].outcome,
+            notes: subjectReviews[subject.id].notes,
+          })),
+        }),
+      });
+      await onRefresh();
+    } catch (caught) {
+      setError(messageOf(caught));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <form className="review-block stack-form" onSubmit={submitReview}>
+      <div>
+        <Text size="2" weight="bold">{dossier.candidate.name} / {dossier.program.title}</Text>
+        <Text as="p" size="1" color="gray">{dossier.candidate.email} / {dossier.previous_qualification} from {dossier.previous_institution}{dossier.award_year ? ` / ${dossier.award_year}` : ""}</Text>
+        {dossier.candidate_notes && <Text as="p" size="2">{dossier.candidate_notes}</Text>}
+      </div>
+      {dossier.subjects.map((subject) => {
+        const review = subjectReviews[subject.id];
+        return (
+          <div className="review-block stack-form" key={subject.id}>
+            <Text size="2" weight="bold">{subject.previous_subject}</Text>
+            <Text size="1" color="gray">
+              {subject.description || "No description provided"}
+              {subject.credits !== null ? ` / ${subject.credits} credits` : ""}
+              {subject.grade ? ` / grade ${subject.grade}` : ""}
+            </Text>
+            <Field label="Catalogue subject (optional)" id={`equivalence-match-${dossier.id}-${subject.id}`}>
+              <Select.Root
+                value={review.targetSubjectId === "" ? "none" : String(review.targetSubjectId)}
+                onValueChange={(value) =>
+                  setSubjectReviews((current) => ({
+                    ...current,
+                    [subject.id]: {
+                      ...review,
+                      targetSubjectId: value === "none" ? "" : Number(value),
+                    },
+                  }))
+                }
+              >
+                <Select.Trigger id={`equivalence-match-${dossier.id}-${subject.id}`} />
+                <Select.Content>
+                  <Select.Item value="none">No catalogue subject selected</Select.Item>
+                  {dossier.target_subjects.map((target) => (
+                    <Select.Item key={target.id} value={String(target.id)}>{target.name}</Select.Item>
+                  ))}
+                </Select.Content>
+              </Select.Root>
+            </Field>
+            <Field label="Human comparison" id={`equivalence-outcome-${dossier.id}-${subject.id}`}>
+              <Select.Root
+                value={review.outcome}
+                onValueChange={(value) => {
+                  if (
+                    value !== "unreviewed" &&
+                    value !== "equivalent" &&
+                    value !== "partially_equivalent" &&
+                    value !== "not_equivalent" &&
+                    value !== "not_comparable"
+                  ) return;
+                  setSubjectReviews((current) => ({
+                    ...current,
+                    [subject.id]: { ...review, outcome: value },
+                  }));
+                }}
+              >
+                <Select.Trigger id={`equivalence-outcome-${dossier.id}-${subject.id}`} />
+                <Select.Content>
+                  <Select.Item value="unreviewed">Choose comparison</Select.Item>
+                  <Select.Item value="equivalent">Equivalent</Select.Item>
+                  <Select.Item value="partially_equivalent">Partially equivalent</Select.Item>
+                  <Select.Item value="not_equivalent">Not equivalent</Select.Item>
+                  <Select.Item value="not_comparable">Not comparable</Select.Item>
+                </Select.Content>
+              </Select.Root>
+            </Field>
+            <Field label="Comparison notes" id={`equivalence-review-notes-${dossier.id}-${subject.id}`}>
+              <TextArea
+                id={`equivalence-review-notes-${dossier.id}-${subject.id}`}
+                rows={2}
+                maxLength={2000}
+                value={review.notes}
+                onChange={(event) =>
+                  setSubjectReviews((current) => ({
+                    ...current,
+                    [subject.id]: { ...review, notes: event.target.value },
+                  }))
+                }
+              />
+            </Field>
+          </div>
+        );
+      })}
+      <Field label="Dossier decision" id={`equivalence-status-${dossier.id}`}>
+        <Select.Root
+          value={status}
+          onValueChange={(value) => {
+            if (
+              value === "needs_information" ||
+              value === "approved" ||
+              value === "rejected"
+            ) setStatus(value);
+          }}
+        >
+          <Select.Trigger id={`equivalence-status-${dossier.id}`} />
+          <Select.Content>
+            <Select.Item value="needs_information">Request more information</Select.Item>
+            <Select.Item value="approved">Approve after human review</Select.Item>
+            <Select.Item value="rejected">Reject after human review</Select.Item>
+          </Select.Content>
+        </Select.Root>
+      </Field>
+      <Field label="Notes for the candidate" id={`equivalence-dossier-notes-${dossier.id}`}>
+        <TextArea
+          id={`equivalence-dossier-notes-${dossier.id}`}
+          rows={3}
+          maxLength={2000}
+          value={reviewerNotes}
+          onChange={(event) => setReviewerNotes(event.target.value)}
+        />
+      </Field>
+      {error && <p className="inline-error" role="alert">{error}</p>}
+      <Button type="submit" disabled={busy || !reviewerNotes.trim()}>
+        {busy ? "Saving…" : "Save human review"}
+      </Button>
+    </form>
+  );
+}
+
 function StaffWorkspace({
   user,
   view,
   programs,
   candidates,
   registrations,
+  equivalenceDossiers,
   stats,
   quizzes,
   appointments,
@@ -1557,6 +2203,7 @@ function StaffWorkspace({
   programs: Program[];
   candidates: CandidateRecord[];
   registrations: Registration[];
+  equivalenceDossiers: EquivalenceDossier[];
   stats: Stats | null;
   quizzes: Questionnaire[];
   appointments: Appointment[];
@@ -1624,8 +2271,21 @@ function StaffWorkspace({
   if (view === "programmes") return <CatalogManager programs={programs} onRefresh={onRefresh} canEdit={user.role === "admin"} />;
   if (view === "knowledge") return user.role === "admin" ? <KnowledgeManager /> : <div className="journey-section"><Heading size="5">Knowledge sources</Heading><Text color="gray">Source documents are managed by the platform administrator.</Text></div>;
   if (view === "candidates") {
+    const canReviewEquivalence = user.role === "admin" || user.role === "academic_iit" || user.role === "academic_isb";
     return (
       <div className="staff-layout">
+        {canReviewEquivalence && (
+          <section className="journey-section">
+            <div className="section-title">
+              <div><Heading size="5">Equivalence dossiers</Heading><Text size="2" color="gray">Review previous-study subjects manually. Final decisions require a human comparison for every subject.</Text></div>
+              <Badge color="gray" variant="soft">{equivalenceDossiers.filter((dossier) => dossier.status === "pending_review").length} awaiting review</Badge>
+            </div>
+            {equivalenceDossiers.filter((dossier) => dossier.status === "pending_review").map((dossier) => (
+              <EquivalenceReviewCard key={dossier.id} dossier={dossier} onRefresh={onRefresh} />
+            ))}
+            {!equivalenceDossiers.some((dossier) => dossier.status === "pending_review") && <div className="empty-state"><Text size="2" color="gray">No equivalence dossiers are awaiting review.</Text></div>}
+          </section>
+        )}
         <section className="journey-section candidate-table-section">
           <div className="section-title"><div><Heading size="5">Candidate applications</Heading><Text size="2" color="gray">Review profiles, source conversations, questionnaires, and requests.</Text></div><Badge color="gray" variant="soft">{candidates.length} candidates</Badge></div>
           {candidates.length ? (
@@ -1731,6 +2391,7 @@ function AppWorkspace() {
   const [shortlistError, setShortlistError] = useState("");
   const [profile, setProfile] = useState<Profile>(emptyProfile);
   const [registrations, setRegistrations] = useState<Registration[]>([]);
+  const [equivalenceDossiers, setEquivalenceDossiers] = useState<EquivalenceDossier[]>([]);
   const [appointments, setAppointments] = useState<Appointment[]>([]);
   const [notifications, setNotifications] = useState<Array<{ id: number; subject: string; delivery_status: string; error: string; created_at: string }>>([]);
   const [candidates, setCandidates] = useState<CandidateRecord[]>([]);
@@ -1757,21 +2418,29 @@ function AppWorkspace() {
       setRegistrations(registrationData);
       setAppointments(appointmentData);
       if (user.role === "candidate") {
-        const [profileData, notificationData] = await Promise.all([
+        const [profileData, notificationData, dossierData] = await Promise.all([
           api<{ profile: Profile }>("/api/profile"),
           api<typeof notifications>("/api/notifications"),
+          api<EquivalenceDossier[]>("/api/equivalence-dossiers"),
         ]);
         setProfile(profileData.profile);
         setNotifications(notificationData);
+        setEquivalenceDossiers(dossierData);
       } else {
-        const [statsData, candidateData, quizData] = await Promise.all([
+        const dossierRequest =
+          user.role === "admin" || user.role === "academic_iit" || user.role === "academic_isb"
+            ? api<EquivalenceDossier[]>("/api/equivalence-dossiers")
+            : Promise.resolve([]);
+        const [statsData, candidateData, quizData, dossierData] = await Promise.all([
           api<Stats>("/api/stats"),
           api<CandidateRecord[]>("/api/staff/candidates"),
           api<Questionnaire[]>("/api/quizzes"),
+          dossierRequest,
         ]);
         setStats(statsData);
         setCandidates(candidateData);
         setQuizzes(quizData);
+        setEquivalenceDossiers(dossierData);
       }
     } catch (caught) {
       setPageError(messageOf(caught));
@@ -1972,6 +2641,7 @@ function AppWorkspace() {
                 shortlistedIds={shortlistedIds}
                 onToggleShortlist={toggleShortlist}
                 registrations={registrations}
+                equivalenceDossiers={equivalenceDossiers}
                 appointments={appointments}
                 notifications={notifications}
                 onRefresh={refresh}
@@ -1995,6 +2665,7 @@ function AppWorkspace() {
                 programs={programs}
                 candidates={candidates}
                 registrations={registrations}
+                equivalenceDossiers={equivalenceDossiers}
                 stats={stats}
                 quizzes={quizzes}
                 appointments={appointments}
