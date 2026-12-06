@@ -43,6 +43,20 @@ Review `backend\.env` before launch; the example uses the local SQLite database.
 Do not copy the example over an existing `.env` or use a production database for
 a demo.
 
+### Start PostgreSQL in WSL (if configured)
+
+This checkout's PostgreSQL database runs in WSL, not Docker. If
+`backend\.env` points to PostgreSQL on port `55432`, start the PostgreSQL 18
+cluster from PowerShell before launching the backend:
+
+```powershell
+wsl -u root -e pg_ctlcluster 18 main start
+wsl -u root -e pg_lsclusters
+```
+
+Confirm that cluster `18 main` is online and uses the port configured in
+`backend\.env`. Skip this step when using the local SQLite database.
+
 ### Start the app
 
 In terminal 1, start the frontend from the repository root:
