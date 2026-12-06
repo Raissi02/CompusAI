@@ -6,19 +6,33 @@ import os
 import re
 import secrets
 import smtplib
+import unicodedata
 from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, Literal
 from typing_extensions import Annotated
 
 import httpx
-from fastapi import Depends, FastAPI, File, Header, HTTPException, UploadFile, status
+from fastapi import (
+    Depends,
+    FastAPI,
+    File,
+    Header,
+    HTTPException,
+    Query,
+    UploadFile,
+    status,
+)
+from fastapi.encoders import jsonable_encoder
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from sqlalchemy import func, select
-from sqlalchemy.orm import Session, joinedload
+from sqlalchemy import func, or_, select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session, joinedload, selectinload
 
+from app.catalog import sync_program_catalog
+from app.agent import answer_with_agent_tools
 from app.database import SessionLocal, get_db, initialize_database
 from app.models import (
     Appointment,
@@ -37,8 +51,6 @@ from app.models import (
     utc_now,
 )
 from app.rag import (
-    ChunkHit,
-    answer_with_hits,
     embed,
     ensure_document_chunks,
     reindex_documents,
@@ -56,7 +68,9 @@ from app.schemas import (
     ProgramInput,
     QuizSubmission,
     RegisterRequest,
+    RegistrationDraftInput,
     RegistrationInput,
+    RegistrationSubmit,
     ReviewInput,
 )
 from app.security import hash_password, issue_token, read_token, verify_password
@@ -154,10 +168,13 @@ def visible_preregistrations(db: Session, user: User) -> list[PreRegistration]:
     )
     if user.role == "candidate":
         statement = statement.where(PreRegistration.user_id == user.id)
-    elif user.role == "academic_iit":
-        statement = statement.join(Program).where(Program.institution == "IIT")
-    elif user.role == "academic_isb":
-        statement = statement.join(Program).where(Program.institution == "ISB")
+    else:
+        if user.role != "admin":
+            statement = statement.where(PreRegistration.status != "draft")
+        if user.role == "academic_iit":
+            statement = statement.join(Program).where(Program.institution == "IIT")
+        elif user.role == "academic_isb":
+            statement = statement.join(Program).where(Program.institution == "ISB")
     return list(db.scalars(statement.order_by(PreRegistration.created_at.desc())).unique())
 
 
@@ -236,41 +253,108 @@ def extract_profile_hints(profile: CandidateProfile, content: str) -> None:
     profile.updated_at = utc_now()
 
 
-def recommendation_rows(profile: CandidateProfile, programs: list[Program]) -> list[dict[str, Any]]:
-    candidate_terms = {
-        term.casefold()
-        for term in [
-            *(profile.interests or []),
-            profile.current_level,
-            profile.goals,
-        ]
-        if term
-    }
-    rows = []
-    for program in programs:
-        program_terms = {
-            term.casefold()
-            for term in [program.level, *(program.subjects or []), *(program.careers or [])]
-            if term
-        }
-        matches = sorted(candidate_terms & program_terms)
-        score = round(100 * len(matches) / max(1, len(candidate_terms | program_terms)))
-        reason = (
-            f"Interest overlap: {', '.join(matches)}."
-            if matches
-            else "Add interests and goals to see which listed topics may fit."
+_ORIENTATION_STOPWORDS = {
+    "about", "after", "also", "and", "are", "avec", "because", "been", "but",
+    "dans", "de", "des", "do", "du", "etudier", "faire", "for", "from", "have",
+    "how", "il", "je", "la", "le", "les", "mais", "ma", "mes", "mon", "my",
+    "not", "our", "pour", "que", "qui", "the", "their", "this", "to", "une",
+    "veux", "vous", "what", "with", "would", "you", "want", "study", "like",
+}
+
+
+def _orientation_terms(value: str) -> set[str]:
+    terms: set[str] = set()
+    for token in re.findall(r"[\w\u0600-\u06FF]+", value.casefold()):
+        normalized = "".join(
+            character
+            for character in unicodedata.normalize("NFKD", token)
+            if unicodedata.category(character)[0] in {"L", "N"}
         )
+        if len(normalized) > 2 and normalized not in _ORIENTATION_STOPWORDS:
+            terms.add(normalized)
+    return terms
+
+
+def recommendation_rows(
+    profile: CandidateProfile, programs: list[Program]
+) -> list[dict[str, Any]]:
+    domain_terms = _orientation_terms(" ".join(profile.interests or []))
+    goal_terms = _orientation_terms(profile.goals or "")
+    diploma_terms = _orientation_terms(profile.diploma or "")
+    level_terms = _orientation_terms(profile.current_level or "")
+    profile_terms = domain_terms | goal_terms | diploma_terms | level_terms
+    rows = []
+
+    for program in programs:
+        subject_terms = _orientation_terms(" ".join(program.subjects or []))
+        specialty_terms = _orientation_terms(
+            " ".join(specialty.name for specialty in program.specialty_entities)
+        )
+        career_terms = _orientation_terms(" ".join(program.careers or []))
+        programme_terms = _orientation_terms(
+            f"{program.title} {program.summary} {program.level}"
+        )
+        requirements = [
+            item
+            for item in program.admission_requirements
+            if item.status == "published"
+        ]
+        requirement_terms = _orientation_terms(
+            " ".join(item.description for item in requirements)
+        )
+
+        domain_matches = domain_terms & (
+            subject_terms | specialty_terms | programme_terms
+        )
+        goal_matches = goal_terms & (
+            subject_terms | specialty_terms | career_terms | programme_terms
+        )
+        diploma_matches = diploma_terms & requirement_terms
+        level_matches = level_terms & (programme_terms | requirement_terms)
+        matched_terms = domain_matches | goal_matches | diploma_matches | level_matches
+        if not matched_terms:
+            continue
+
+        explanations = []
+        if domain_matches:
+            explanations.append(
+                "Your selected domains overlap with listed subjects or specialties: "
+                f"{', '.join(sorted(domain_matches))}."
+            )
+        if goal_matches:
+            explanations.append(
+                "Your goals overlap with listed programme topics or career outcomes: "
+                f"{', '.join(sorted(goal_matches))}."
+            )
+        if diploma_matches:
+            explanations.append(
+                "Published admission requirements mention: "
+                f"{', '.join(sorted(diploma_matches))}. This is not an eligibility check."
+            )
+        if level_matches:
+            explanations.append(
+                "Your study level overlaps with the catalogue level or published "
+                f"requirements: {', '.join(sorted(level_matches))}."
+            )
         rows.append(
             {
                 "program": program,
-                "interest_overlap": score,
-                "matched_interests": matches,
-                "explanation": reason,
-                "score_note": "Keyword overlap only. This is not an eligibility or admission score.",
+                "orientation_match": round(
+                    100 * len(matched_terms) / max(1, len(profile_terms))
+                ),
+                "matched_interests": sorted(domain_matches),
+                "explanation": " ".join(explanations),
+                "score_note": (
+                    "Exploratory keyword overlap with published catalogue fields only; "
+                    "not an eligibility or admission score."
+                ),
                 "requires_human_review": True,
             }
         )
-    return sorted(rows, key=lambda row: row["interest_overlap"], reverse=True)
+    return sorted(
+        rows,
+        key=lambda row: (-row["orientation_match"], row["program"].title.casefold()),
+    )[:5]
 
 
 def notification_for(
@@ -321,7 +405,39 @@ def serialize_preregistration(item: PreRegistration) -> dict[str, Any]:
     }
 
 
-def serialize_program(program: Program) -> dict[str, Any]:
+def serialize_program(
+    program: Program, include_unpublished_rules: bool = False
+) -> dict[str, Any]:
+    tuition_records = [
+        {
+            "id": record.id,
+            "fee_type": record.fee_type,
+            "amount": record.amount,
+            "currency_code": record.currency_code,
+            "academic_year": record.academic_year,
+            "candidate_category": record.candidate_category,
+            "billing_period_months": record.billing_period_months,
+            "annual_increase_percent": record.annual_increase_percent,
+            "status": record.status,
+            "source_url": record.source_url,
+            "notes": record.notes,
+        }
+        for record in program.tuition_records
+        if include_unpublished_rules or record.status == "published"
+    ]
+    admission_requirements = [
+        {
+            "id": requirement.id,
+            "requirement_type": requirement.requirement_type,
+            "description": requirement.description,
+            "academic_year": requirement.academic_year,
+            "candidate_category": requirement.candidate_category,
+            "status": requirement.status,
+            "source_url": requirement.source_url,
+        }
+        for requirement in program.admission_requirements
+        if include_unpublished_rules or requirement.status == "published"
+    ]
     return {
         "id": program.id,
         "code": program.code,
@@ -332,7 +448,12 @@ def serialize_program(program: Program) -> dict[str, Any]:
         "duration": program.duration,
         "prerequisites": program.prerequisites,
         "tuition": program.tuition,
-        "subjects": program.subjects or [],
+        "subjects": program.subjects
+        or [subject.name for subject in program.subject_entities]
+        or [],
+        "specialties": [specialty.name for specialty in program.specialty_entities],
+        "tuition_records": tuition_records,
+        "admission_requirements": admission_requirements,
         "careers": program.careers or [],
         "source_url": program.source_url,
         "is_sample": program.is_sample,
@@ -349,6 +470,7 @@ def serialize_profile(profile: CandidateProfile | None) -> dict[str, Any] | None
     return {
         "user_id": profile.user_id,
         "preferred_language": profile.preferred_language,
+        "diploma": profile.diploma,
         "current_level": profile.current_level,
         "grades": profile.grades or {},
         "interests": profile.interests or [],
@@ -367,20 +489,6 @@ def serialize_message(message: Message) -> dict[str, Any]:
         "citations": message.citations or [],
         "created_at": message.created_at,
     }
-
-
-def serialize_citations(hits: list[ChunkHit]) -> list[dict[str, Any]]:
-    return [
-        {
-            "title": hit.document.title,
-            "institution": hit.document.institution,
-            "is_sample": hit.document.is_sample,
-            "source_url": hit.document.source_url or "",
-            "snippet": hit.chunk.content[:280].strip(),
-            "chunk_id": hit.chunk.id,
-        }
-        for hit in hits
-    ]
 
 
 def serialize_appointment(appointment: Appointment) -> dict[str, Any]:
@@ -528,10 +636,31 @@ def me(user: Annotated[User, Depends(current_user)]) -> dict[str, Any]:
 
 @app.get("/api/programs")
 def list_programs(
-    db: Db, user: Annotated[User, Depends(current_user)]
+    db: Db,
+    user: Annotated[User, Depends(current_user)],
+    institution: Literal["IIT", "ISB"] | None = None,
+    level: str | None = Query(default=None, max_length=80),
+    q: str | None = Query(default=None, max_length=120),
+    status_filter: Literal["draft", "published", "archived"] | None = Query(
+        default=None, alias="status"
+    ),
+    is_active: bool | None = None,
 ) -> list[dict[str, Any]]:
-    statement = select(Program)
+    statement = select(Program).options(
+        selectinload(Program.subject_entities),
+        selectinload(Program.specialty_entities),
+        selectinload(Program.tuition_records),
+        selectinload(Program.admission_requirements),
+    )
     if user.role != "admin":
+        if status_filter not in (None, "published"):
+            raise HTTPException(
+                status_code=403, detail="Only administrators can view unpublished programmes."
+            )
+        if is_active is False:
+            raise HTTPException(
+                status_code=403, detail="Only administrators can view inactive programmes."
+            )
         statement = statement.where(Program.status == "published")
     if user.role == "candidate":
         statement = statement.where(Program.is_active.is_(True))
@@ -539,8 +668,29 @@ def list_programs(
         statement = statement.where(Program.institution == "IIT")
     if user.role == "academic_isb":
         statement = statement.where(Program.institution == "ISB")
+    if institution:
+        statement = statement.where(Program.institution == institution)
+    if level and level.strip():
+        statement = statement.where(func.lower(Program.level) == level.strip().casefold())
+    if status_filter:
+        statement = statement.where(Program.status == status_filter)
+    if is_active is not None and user.role == "admin":
+        statement = statement.where(Program.is_active.is_(is_active))
+    if q and q.strip():
+        escaped_query = (
+            q.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        )
+        pattern = f"%{escaped_query}%"
+        statement = statement.where(
+            or_(
+                Program.code.ilike(pattern, escape="\\"),
+                Program.title.ilike(pattern, escape="\\"),
+                Program.level.ilike(pattern, escape="\\"),
+                Program.summary.ilike(pattern, escape="\\"),
+            )
+        )
     return [
-        serialize_program(program)
+        serialize_program(program, include_unpublished_rules=user.role == "admin")
         for program in db.scalars(statement.order_by(Program.institution, Program.title))
     ]
 
@@ -554,11 +704,16 @@ def create_program(
     del admin
     if db.scalar(select(Program).where(Program.code == payload.code)):
         raise HTTPException(status_code=409, detail="A programme with this code already exists.")
-    program = Program(**payload.model_dump(), updated_at=utc_now())
+    catalog_fields = {"specialties", "tuition_records", "admission_requirements"}
+    program = Program(
+        **payload.model_dump(exclude=catalog_fields),
+        updated_at=utc_now(),
+    )
     db.add(program)
+    sync_program_catalog(db, program, payload)
     db.commit()
     db.refresh(program)
-    return serialize_program(program)
+    return serialize_program(program, include_unpublished_rules=True)
 
 
 @app.put("/api/programs/{program_id}")
@@ -577,12 +732,55 @@ def update_program(
     )
     if code_owner:
         raise HTTPException(status_code=409, detail="A programme with this code already exists.")
-    for key, value in payload.model_dump().items():
+    catalog_fields = {"specialties", "tuition_records", "admission_requirements"}
+    for key, value in payload.model_dump(exclude=catalog_fields).items():
         setattr(program, key, value)
+    sync_program_catalog(db, program, payload)
     program.updated_at = utc_now()
     db.commit()
     db.refresh(program)
-    return serialize_program(program)
+    return serialize_program(program, include_unpublished_rules=True)
+
+
+@app.delete("/api/programs/{program_id}")
+def delete_program(
+    program_id: int,
+    db: Db,
+    admin: Annotated[User, Depends(require_roles("admin"))],
+) -> dict[str, int]:
+    program = db.get(Program, program_id)
+    if program is None:
+        raise HTTPException(status_code=404, detail="Programme not found.")
+
+    references = (
+        db.scalar(
+            select(PreRegistration.id)
+            .where(PreRegistration.program_id == program_id)
+            .limit(1)
+        ),
+        db.scalar(select(Quiz.id).where(Quiz.program_id == program_id).limit(1)),
+        db.scalar(
+            select(KnowledgeDocument.id)
+            .where(KnowledgeDocument.program_id == program_id)
+            .limit(1)
+        ),
+    )
+    if any(reference is not None for reference in references):
+        raise HTTPException(
+            status_code=409,
+            detail="Programme is referenced by registrations, questionnaires, or documents.",
+        )
+
+    db.delete(program)
+    try:
+        db.commit()
+    except IntegrityError as error:
+        db.rollback()
+        raise HTTPException(
+            status_code=409, detail="Programme is still referenced by another record."
+        ) from error
+    logger.info("Administrator %s deleted programme %s.", admin.id, program_id)
+    return {"deleted": program_id}
 
 
 @app.get("/api/profile")
@@ -615,20 +813,49 @@ def get_recommendations(
     if user.role != "candidate":
         raise HTTPException(status_code=403, detail="Recommendations are available in candidate accounts.")
     profile = get_or_create_profile(db, user.id)
+    now = utc_now()
     programs = list(
-        db.scalars(select(Program).where(Program.is_active.is_(True)).order_by(Program.title))
+        db.scalars(
+            select(Program)
+            .options(
+                selectinload(Program.specialty_entities),
+                selectinload(Program.admission_requirements),
+            )
+            .where(
+                Program.status == "published",
+                Program.is_active.is_(True),
+                (Program.valid_until.is_(None)) | (Program.valid_until > now),
+            )
+            .order_by(Program.title)
+        ).unique()
     )
-    rows = recommendation_rows(profile, programs)
+    missing_fields = [
+        field
+        for field, value in (
+            ("diploma", profile.diploma),
+            ("current_level", profile.current_level),
+            ("interests", " ".join(profile.interests or [])),
+            ("goals", profile.goals),
+        )
+        if not value or not value.strip()
+    ]
+    ready_for_recommendations = bool(profile.interests) and bool(
+        profile.diploma.strip() or profile.current_level.strip()
+    )
+    rows = recommendation_rows(profile, programs) if ready_for_recommendations else []
     db.commit()
     return {
+        "profile_complete": not missing_fields,
+        "ready_for_recommendations": ready_for_recommendations,
+        "missing_fields": missing_fields,
         "recommendations": [
             {**row, "program": serialize_program(row["program"])} for row in rows
         ],
-        "method": "transparent keyword overlap over the profile and listed programme topics",
+        "method": "transparent keyword overlap over profile fields and published catalogue fields",
         "disclaimer": (
-            "Suggestions are exploratory, not eligibility checks or official academic advice. "
-            "Sample records are not official programme information. An academic adviser must "
-            "verify an orientation recommendation."
+            "Suggestions are exploratory matches, not eligibility checks or official academic "
+            "advice. Sample records are not official programme information. Confirm requirements "
+            "with an academic adviser."
         ),
     }
 
@@ -777,14 +1004,14 @@ async def send_guest_message(
     )
     try:
         hits = await search_chunk_hits(db, retrieval_query(payload.content, memory_text))
-        reply = await answer_with_hits(
+        reply, citations = await answer_with_agent_tools(
+            db,
             payload.content,
             hits,
             conversation.language,
             memory=guest.memory,
             history=history,
         )
-        citations = serialize_citations(hits)
     except (httpx.HTTPError, RuntimeError, ValueError) as error:
         logger.exception("Could not produce a grounded guest reply.")
         db.commit()
@@ -858,6 +1085,7 @@ async def send_message(
     try:
         memory = {
             "interests": profile.interests or [],
+            "diploma": profile.diploma,
             "current_level": profile.current_level,
             "goals": profile.goals,
             "constraints": profile.constraints,
@@ -865,6 +1093,7 @@ async def send_message(
         memory_text = " ".join(
             [
                 *memory["interests"],
+                memory["diploma"],
                 memory["current_level"],
                 memory["goals"],
                 memory["constraints"],
@@ -878,10 +1107,14 @@ async def send_message(
             for message in conversation.messages[-8:]
         ]
         sources = await search_chunk_hits(db, retrieval_query(payload.content, memory_text))
-        reply = await answer_with_hits(
-            payload.content, sources, conversation.language, memory=memory, history=history
+        reply, citations = await answer_with_agent_tools(
+            db,
+            payload.content,
+            sources,
+            conversation.language,
+            memory=memory,
+            history=history,
         )
-        citations = serialize_citations(sources)
     except (httpx.HTTPError, RuntimeError, ValueError) as error:
         logger.exception("Could not produce a grounded assistant reply.")
         db.commit()
@@ -916,7 +1149,7 @@ def create_preregistration(
     if user.role != "candidate":
         raise HTTPException(status_code=403, detail="Only candidates can pre-register.")
     program = db.get(Program, payload.program_id)
-    if program is None or not program.is_active:
+    if program is None or not program.is_active or program.status != "published":
         raise HTTPException(status_code=404, detail="This programme is unavailable.")
     existing = db.scalar(
         select(PreRegistration).where(
@@ -928,23 +1161,112 @@ def create_preregistration(
     if existing:
         raise HTTPException(status_code=409, detail="You already have an active application for this programme.")
 
-    consent_at = utc_now()
-    profile = get_or_create_profile(db, user.id)
-    profile.consent_at = consent_at
+    consent_at = None
+    notification = None
+    registration_status = "draft" if payload.save_as_draft else "pending_review"
+    if not payload.save_as_draft:
+        consent_at = utc_now()
+        profile = get_or_create_profile(db, user.id)
+        profile.consent_at = consent_at
+
     registration = PreRegistration(
         user_id=user.id,
         program_id=program.id,
-        status="pending_review",
+        status=registration_status,
         consent_at=consent_at,
         notes=payload.notes,
     )
     db.add(registration)
-    db.flush()
+    if not payload.save_as_draft:
+        notification = notification_for(
+            db,
+            user,
+            "Pre-registration received",
+            f"We recorded your pre-registration request for {program.title}. "
+            "An admissions adviser will review it. This message is not an admission decision.",
+        )
+    db.commit()
+    db.refresh(registration)
+    response = {"registration": serialize_preregistration(registration)}
+    if notification is not None:
+        db.refresh(notification)
+        response["notification"] = {
+            "delivery_status": notification.delivery_status,
+            "message": notification.error,
+        }
+    return response
+
+
+@app.put("/api/preregistrations/{registration_id}/draft")
+def update_preregistration_draft(
+    registration_id: int,
+    payload: RegistrationDraftInput,
+    db: Db,
+    user: Annotated[User, Depends(current_user)],
+) -> dict[str, Any]:
+    if user.role != "candidate":
+        raise HTTPException(status_code=403, detail="Only candidates can edit their drafts.")
+    registration = db.get(PreRegistration, registration_id)
+    if registration is None or registration.user_id != user.id:
+        raise HTTPException(status_code=404, detail="Pre-registration draft not found.")
+    if registration.status != "draft":
+        raise HTTPException(status_code=409, detail="Only draft pre-registrations can be edited.")
+
+    program = db.get(Program, payload.program_id)
+    if program is None or not program.is_active or program.status != "published":
+        raise HTTPException(status_code=404, detail="This programme is unavailable.")
+    existing = db.scalar(
+        select(PreRegistration).where(
+            PreRegistration.user_id == user.id,
+            PreRegistration.program_id == program.id,
+            PreRegistration.id != registration.id,
+            PreRegistration.status.not_in(["withdrawn", "rejected"]),
+        )
+    )
+    if existing:
+        raise HTTPException(status_code=409, detail="You already have an active application for this programme.")
+
+    registration.program_id = program.id
+    registration.notes = payload.notes
+    db.commit()
+    db.refresh(registration)
+    return {"registration": serialize_preregistration(registration)}
+
+
+@app.post("/api/preregistrations/{registration_id}/submit")
+def submit_preregistration_draft(
+    registration_id: int,
+    payload: RegistrationSubmit,
+    db: Db,
+    user: Annotated[User, Depends(current_user)],
+) -> dict[str, Any]:
+    if user.role != "candidate":
+        raise HTTPException(status_code=403, detail="Only candidates can submit their drafts.")
+    registration = db.scalar(
+        select(PreRegistration)
+        .options(joinedload(PreRegistration.program))
+        .where(
+            PreRegistration.id == registration_id,
+            PreRegistration.user_id == user.id,
+        )
+    )
+    if registration is None:
+        raise HTTPException(status_code=404, detail="Pre-registration draft not found.")
+    if registration.status != "draft":
+        raise HTTPException(status_code=409, detail="Only draft pre-registrations can be submitted.")
+    if not registration.program.is_active or registration.program.status != "published":
+        raise HTTPException(status_code=409, detail="This programme is no longer available.")
+
+    consent_at = utc_now()
+    registration.status = "pending_review"
+    registration.consent_at = consent_at
+    profile = get_or_create_profile(db, user.id)
+    profile.consent_at = consent_at
     notification = notification_for(
         db,
         user,
         "Pre-registration received",
-        f"We recorded your pre-registration request for {program.title}. "
+        f"We recorded your pre-registration request for {registration.program.title}. "
         "An admissions adviser will review it. This message is not an admission decision.",
     )
     db.commit()
@@ -980,6 +1302,11 @@ def review_preregistration(
     )
     if registration is None:
         raise HTTPException(status_code=404, detail="Pre-registration not found.")
+    if registration.status == "draft":
+        raise HTTPException(
+            status_code=409,
+            detail="The candidate must submit this draft before it can be reviewed.",
+        )
     if not can_review_program(reviewer, registration.program):
         raise HTTPException(status_code=403, detail="This programme belongs to another academic team.")
     registration.status = payload.status
@@ -1249,16 +1576,21 @@ def staff_candidates(
     if staff.role == "academic_iit":
         statement = statement.join(PreRegistration, PreRegistration.user_id == User.id).join(
             Program, Program.id == PreRegistration.program_id
-        ).where(Program.institution == "IIT")
+        ).where(Program.institution == "IIT", PreRegistration.status != "draft")
     elif staff.role == "academic_isb":
         statement = statement.join(PreRegistration, PreRegistration.user_id == User.id).join(
             Program, Program.id == PreRegistration.program_id
-        ).where(Program.institution == "ISB")
+        ).where(Program.institution == "ISB", PreRegistration.status != "draft")
     users = db.scalars(statement.order_by(User.created_at.desc())).unique()
     return [
         {
             "user": public_user(candidate),
-            "profile": serialize_profile(candidate.profile),
+            "profile": (
+                serialize_profile(candidate.profile)
+                if candidate.profile
+                and (staff.role == "admin" or candidate.profile.consent_at is not None)
+                else None
+            ),
             "preregistrations": [
                 serialize_preregistration(item)
                 for item in visible_preregistrations(db, staff)
@@ -1685,6 +2017,10 @@ async def retry_document_sync_job(
     job = db.get(DocumentSyncJob, job_id)
     if job is None:
         raise HTTPException(status_code=404, detail="Sync job not found.")
+    if job.status != "failed":
+        raise HTTPException(
+            status_code=409, detail="Only failed document sync jobs can be retried."
+        )
     job.attempts = (job.attempts or 0) + 1
     job.status = "running"
     job.updated_at = utc_now()
@@ -1716,7 +2052,19 @@ async def retry_document_sync_job(
         job_id,
         job.status if job is not None else "missing",
     )
-    return _serialize_document_job(job) if job is not None else {"id": job_id, "status": "failed"}
+    if job is None:
+        raise HTTPException(status_code=500, detail="The sync job disappeared during retry.")
+    if job.status == "failed":
+        raise HTTPException(
+            status_code=502,
+            detail=jsonable_encoder(
+                {
+                    "message": "Document sync retry failed.",
+                    "job": _serialize_document_job(job),
+                }
+            ),
+        )
+    return _serialize_document_job(job)
 
 
 @app.post("/api/admin/evaluations")

@@ -8,7 +8,7 @@ upgraded from the previous schema they are missing.
 from alembic import op
 import sqlalchemy as sa
 
-revision = "0003_document_versions_publication"
+revision = "0003_doc_versions_pub"
 down_revision = "0002_document_chunks"
 branch_labels = None
 depends_on = None

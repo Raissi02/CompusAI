@@ -2,10 +2,24 @@ from __future__ import annotations
 
 import os
 from datetime import datetime, timezone
+from decimal import Decimal
 from typing import Any, Dict, List, Optional
 
 from pgvector.sqlalchemy import Vector
-from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Integer, JSON, String, Text
+from sqlalchemy import (
+    Boolean,
+    Column,
+    DateTime,
+    Float,
+    ForeignKey,
+    Integer,
+    JSON,
+    Numeric,
+    String,
+    Table,
+    Text,
+    UniqueConstraint,
+)
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from sqlalchemy.types import TypeDecorator
 
@@ -18,6 +32,7 @@ EMBEDDING_DIMENSIONS = int(os.getenv("EMBEDDING_DIMENSIONS", "1536"))
 class Embedding(TypeDecorator[List[float]]):
     impl = JSON
     cache_ok = True
+    comparator_factory = Vector.comparator_factory
 
     def load_dialect_impl(self, dialect: Any) -> Any:
         if dialect.name == "postgresql":
@@ -27,6 +42,21 @@ class Embedding(TypeDecorator[List[float]]):
 
 def utc_now() -> datetime:
     return datetime.now(timezone.utc)
+
+
+program_subject_links = Table(
+    "program_subject_links",
+    Base.metadata,
+    Column("program_id", ForeignKey("programs.id", ondelete="CASCADE"), primary_key=True),
+    Column("subject_id", ForeignKey("subjects.id", ondelete="CASCADE"), primary_key=True),
+)
+
+program_specialty_links = Table(
+    "program_specialty_links",
+    Base.metadata,
+    Column("program_id", ForeignKey("programs.id", ondelete="CASCADE"), primary_key=True),
+    Column("specialty_id", ForeignKey("specialties.id", ondelete="CASCADE"), primary_key=True),
+)
 
 
 class User(Base):
@@ -68,6 +98,98 @@ class Program(Base):
     )
     valid_until: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+    subject_entities: Mapped[List["Subject"]] = relationship(
+        secondary=program_subject_links, order_by="Subject.name"
+    )
+    specialty_entities: Mapped[List["Specialty"]] = relationship(
+        secondary=program_specialty_links, order_by="Specialty.name"
+    )
+    tuition_records: Mapped[List["TuitionRecord"]] = relationship(
+        back_populates="program",
+        cascade="all, delete-orphan",
+        order_by="TuitionRecord.academic_year, TuitionRecord.candidate_category",
+    )
+    admission_requirements: Mapped[List["AdmissionRequirement"]] = relationship(
+        back_populates="program",
+        cascade="all, delete-orphan",
+        order_by="AdmissionRequirement.academic_year, AdmissionRequirement.requirement_type",
+    )
+
+
+class Subject(Base):
+    __tablename__ = "subjects"
+    __table_args__ = (UniqueConstraint("normalized_name", name="uq_subjects_normalized_name"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(160))
+    normalized_name: Mapped[str] = mapped_column(String(200))
+
+
+class Specialty(Base):
+    __tablename__ = "specialties"
+    __table_args__ = (
+        UniqueConstraint(
+            "institution", "normalized_name", name="uq_specialties_institution_normalized_name"
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    institution: Mapped[str] = mapped_column(String(16), index=True)
+    name: Mapped[str] = mapped_column(String(160))
+    normalized_name: Mapped[str] = mapped_column(String(200))
+
+
+class TuitionRecord(Base):
+    __tablename__ = "tuition_records"
+    __table_args__ = (
+        UniqueConstraint(
+            "program_id",
+            "fee_type",
+            "academic_year",
+            "candidate_category",
+            "amount",
+            "currency_code",
+            name="uq_tuition_record_scope",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    program_id: Mapped[int] = mapped_column(
+        ForeignKey("programs.id", ondelete="CASCADE"), index=True
+    )
+    fee_type: Mapped[str] = mapped_column(String(24))
+    amount: Mapped[Decimal] = mapped_column(Numeric(12, 2))
+    currency_code: Mapped[str] = mapped_column(String(3))
+    academic_year: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
+    candidate_category: Mapped[Optional[str]] = mapped_column(String(80), nullable=True)
+    billing_period_months: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    annual_increase_percent: Mapped[Optional[Decimal]] = mapped_column(
+        Numeric(5, 2), nullable=True
+    )
+    status: Mapped[str] = mapped_column(String(24), default="draft", index=True)
+    source_url: Mapped[Optional[str]] = mapped_column(String(1000), nullable=True)
+    notes: Mapped[str] = mapped_column(Text, default="")
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+
+    program: Mapped[Program] = relationship(back_populates="tuition_records")
+
+
+class AdmissionRequirement(Base):
+    __tablename__ = "admission_requirements"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    program_id: Mapped[int] = mapped_column(
+        ForeignKey("programs.id", ondelete="CASCADE"), index=True
+    )
+    requirement_type: Mapped[str] = mapped_column(String(24), default="general")
+    description: Mapped[str] = mapped_column(Text)
+    academic_year: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
+    candidate_category: Mapped[Optional[str]] = mapped_column(String(80), nullable=True)
+    status: Mapped[str] = mapped_column(String(24), default="draft", index=True)
+    source_url: Mapped[Optional[str]] = mapped_column(String(1000), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+
+    program: Mapped[Program] = relationship(back_populates="admission_requirements")
 
 
 class CandidateProfile(Base):
@@ -76,6 +198,7 @@ class CandidateProfile(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), unique=True)
     preferred_language: Mapped[str] = mapped_column(String(32), default="fr")
+    diploma: Mapped[str] = mapped_column(String(120), default="", server_default="")
     current_level: Mapped[str] = mapped_column(String(120), default="")
     grades: Mapped[Dict[str, Any]] = mapped_column(JSON, default=dict)
     interests: Mapped[List[str]] = mapped_column(JSON, default=list)
@@ -239,7 +362,9 @@ class PreRegistration(Base):
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
     program_id: Mapped[int] = mapped_column(ForeignKey("programs.id"))
     status: Mapped[str] = mapped_column(String(40), default="pending_review")
-    consent_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    consent_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     notes: Mapped[str] = mapped_column(Text, default="")
     reviewer_id: Mapped[Optional[int]] = mapped_column(ForeignKey("users.id"), nullable=True)
     reviewed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)

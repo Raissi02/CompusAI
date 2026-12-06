@@ -10,11 +10,11 @@ from dataclasses import dataclass
 from typing import Any, Iterable
 
 import httpx
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session, joinedload
 
 from app.database import IS_SQLITE
-from app.models import EMBEDDING_DIMENSIONS, DocumentChunk, KnowledgeDocument
+from app.models import EMBEDDING_DIMENSIONS, DocumentChunk, KnowledgeDocument, utc_now
 
 
 CHUNK_SIZE = int(os.getenv("RAG_CHUNK_SIZE", "800"))
@@ -272,6 +272,9 @@ async def search_chunk_hits(
         .join(DocumentChunk.document)
         .options(joinedload(DocumentChunk.document))
         .where(KnowledgeDocument.status == "published")
+        .where(
+            or_(KnowledgeDocument.valid_until.is_(None), KnowledgeDocument.valid_until > utc_now())
+        )
     )
     if institutions:
         statement = statement.where(DocumentChunk.institution.in_(institutions))
@@ -370,7 +373,13 @@ async def search_documents(
 async def _legacy_search_documents(
     db: Session, query: str, institutions: set[str] | None = None, limit: int = 4
 ) -> list[KnowledgeDocument]:
-    statement = select(KnowledgeDocument).where(KnowledgeDocument.status == "published")
+    statement = (
+        select(KnowledgeDocument)
+        .where(KnowledgeDocument.status == "published")
+        .where(
+            or_(KnowledgeDocument.valid_until.is_(None), KnowledgeDocument.valid_until > utc_now())
+        )
+    )
     if institutions:
         statement = statement.where(KnowledgeDocument.institution.in_(institutions))
     vector = await embed(query)

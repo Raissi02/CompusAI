@@ -39,6 +39,7 @@ import {
 import {
   api,
   ApiError,
+  AdmissionRequirementInput,
   Appointment,
   CandidateRecord,
   jsonBody,
@@ -48,6 +49,7 @@ import {
   Questionnaire,
   Registration,
   Role,
+  TuitionRecordInput,
   roleLabel,
   User,
 } from "@/lib/api";
@@ -66,15 +68,46 @@ type Stats = {
 
 type Recommendation = {
   program: Program;
-  interest_overlap: number;
+  orientation_match: number;
   matched_interests: string[];
   explanation: string;
   score_note: string;
   requires_human_review: boolean;
 };
 
+type RecommendationsResponse = {
+  recommendations: Recommendation[];
+  profile_complete: boolean;
+  ready_for_recommendations: boolean;
+  missing_fields: string[];
+  disclaimer: string;
+};
+
+function recommendationGuidance(result: RecommendationsResponse): string {
+  if (!result.ready_for_recommendations) {
+    return "Add at least one diploma or current study level and select at least one subject or domain to get catalogue-based suggestions.";
+  }
+  if (result.recommendations.length === 0) {
+    return "No direct keyword overlap was found in the published catalogue. These suggestions do not determine eligibility; browse all programmes or ask an adviser for help.";
+  }
+  const fieldLabels: Record<string, string> = {
+    diploma: "your diploma",
+    current_level: "your current study level",
+    interests: "your subjects or domains",
+    goals: "your goals",
+  };
+  const missing = result.missing_fields
+    .map((field) => fieldLabels[field])
+    .filter(Boolean);
+  if (missing.length) {
+    return `These are preliminary exploration matches, not eligibility or admission advice. Add ${missing.join(", ")} when you wish to refine them.`;
+  }
+  return result.disclaimer;
+}
+
 const emptyProfile: Profile = {
   preferred_language: "fr",
+  diploma: "",
   current_level: "",
   grades: {},
   interests: [],
@@ -93,6 +126,7 @@ const interestOptions = [
 ];
 
 const statusNames: Record<string, string> = {
+  draft: "Draft",
   pending_review: "Awaiting review",
   needs_information: "More information requested",
   approved: "Academic review complete",
@@ -444,6 +478,9 @@ function ProfileForm({
         <Field label="Current study level" id="profile-level">
           <TextField.Root id="profile-level" value={draft.current_level} onChange={(event) => setDraft({ ...draft, current_level: event.target.value })} placeholder="For example, final year of secondary school" />
         </Field>
+        <Field label="Diploma or qualification" id="profile-diploma" hint="Optional. For example, Baccalauréat in mathematics.">
+          <TextField.Root id="profile-diploma" maxLength={120} value={draft.diploma} onChange={(event) => setDraft({ ...draft, diploma: event.target.value })} placeholder="Your latest or expected qualification" />
+        </Field>
       </div>
       <fieldset className="interest-fieldset">
         <legend className="field-label">Subjects you enjoy</legend>
@@ -517,6 +554,9 @@ function ProgramList({
                 <Text size="2" className="programme-summary">{program.summary}</Text>
                 {program.subjects.length > 0 && (
                   <Flex gap="2" wrap="wrap">{program.subjects.map((subject) => <Badge key={subject} color="gray" variant="outline">{subject}</Badge>)}</Flex>
+                )}
+                {program.specialties.length > 0 && (
+                  <Text size="1" color="gray"><b>Specialties:</b> {program.specialties.join(", ")}</Text>
                 )}
                 {program.source_url && <a className="source-link" href={program.source_url} target="_blank" rel="noreferrer">Open programme source</a>}
                 <Button variant="soft" onClick={() => onSelect(program)}>{actionLabel}</Button>
@@ -619,9 +659,9 @@ function ChatView({
     setBusy(true);
     setError("");
     try {
-      const result = await api<{ recommendations: Recommendation[]; disclaimer: string }>("/api/recommendations", { method: "POST" });
+      const result = await api<RecommendationsResponse>("/api/recommendations", { method: "POST" });
       setRecommendations(result.recommendations);
-      setRecommendationNote(result.disclaimer);
+      setRecommendationNote(recommendationGuidance(result));
     } catch (caught) {
       setError(messageOf(caught));
     } finally {
@@ -688,7 +728,7 @@ function ChatView({
           <Text size="1" weight="bold" color="gray">YOUR ORIENTATION PROFILE</Text>
           <Heading size="4">What matters to you</Heading>
           <div className="profile-summary">
-            <Text size="2"><b>Study level</b><br />{profile.current_level || "Not shared yet"}</Text>
+            <Text size="2"><b>Diploma / study level</b><br />{[profile.diploma, profile.current_level].filter(Boolean).join(" / ") || "Not shared yet"}</Text>
             <Text size="2"><b>Interests</b><br />{profile.interests.length ? profile.interests.join(", ") : "Add a few subjects to begin"}</Text>
             <Text size="2"><b>Goal</b><br />{profile.goals || "Still to explore"}</Text>
           </div>
@@ -696,14 +736,14 @@ function ChatView({
         </Card>
         <Card className="aside-card">
           <Flex justify="between" align="center" gap="3">
-            <div><Heading size="4">Explore a shortlist</Heading><Text size="2" color="gray">Based on interests you have shared.</Text></div>
-            <Button variant="soft" onClick={recommend} disabled={busy}>Compare</Button>
+            <div><Heading size="4">Explore a shortlist</Heading><Text size="2" color="gray">Based on your profile and published catalogue details.</Text></div>
+            <Button variant="soft" onClick={recommend} disabled={busy}>Find options</Button>
           </Flex>
           {recommendationNote && <Text as="p" size="1" color="gray">{recommendationNote}</Text>}
           {recommendations.map((item) => (
             <div className="recommendation-row" key={item.program.id}>
               <div><Text size="2" weight="bold">{item.program.title}</Text><Text as="p" size="1" color="gray">{item.explanation}</Text></div>
-              <Badge color="blue" variant="soft">{item.interest_overlap}% overlap</Badge>
+              <Badge color="blue" variant="soft">{item.orientation_match}% profile overlap</Badge>
             </div>
           ))}
         </Card>
@@ -736,19 +776,75 @@ function CandidateJourney({
   const [selectedProgram, setSelectedProgram] = useState<number | "">("");
   const [consent, setConsent] = useState(false);
   const [notes, setNotes] = useState("");
+  const [editingRegistrationId, setEditingRegistrationId] = useState<number | null>(null);
   const [questionnaire, setQuestionnaire] = useState<Questionnaire | null>(null);
   const [answers, setAnswers] = useState<Record<string, unknown>>({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+
+  function resetRegistrationForm() {
+    setSelectedProgram("");
+    setConsent(false);
+    setNotes("");
+    setEditingRegistrationId(null);
+  }
+
+  function editDraft(registration: Registration) {
+    setSelectedProgram(registration.program.id);
+    setConsent(false);
+    setNotes(registration.notes);
+    setEditingRegistrationId(registration.id);
+    document.getElementById("registration-form")?.scrollIntoView({ behavior: "smooth" });
+  }
+
+  async function saveDraft() {
+    if (!selectedProgram) return;
+    setError("");
+    setBusy(true);
+    try {
+      const payload = { program_id: selectedProgram, notes };
+      if (editingRegistrationId !== null) {
+        await api(`/api/preregistrations/${editingRegistrationId}/draft`, {
+          method: "PUT",
+          body: jsonBody(payload),
+        });
+      } else {
+        await api("/api/preregistrations", {
+          method: "POST",
+          body: jsonBody({ ...payload, consent: false, save_as_draft: true }),
+        });
+      }
+      resetRegistrationForm();
+      await onRefresh();
+      onToast("Draft saved. It will not be sent to advisers until you submit it.");
+    } catch (caught) {
+      setError(messageOf(caught));
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function register(event: FormEvent) {
     event.preventDefault();
     setError("");
     setBusy(true);
     try {
-      await api("/api/preregistrations", { method: "POST", body: jsonBody({ program_id: selectedProgram, consent, notes }) });
-      setConsent(false);
-      setNotes("");
+      if (editingRegistrationId !== null) {
+        await api(`/api/preregistrations/${editingRegistrationId}/draft`, {
+          method: "PUT",
+          body: jsonBody({ program_id: selectedProgram, notes }),
+        });
+        await api(`/api/preregistrations/${editingRegistrationId}/submit`, {
+          method: "POST",
+          body: jsonBody({ consent }),
+        });
+      } else {
+        await api("/api/preregistrations", {
+          method: "POST",
+          body: jsonBody({ program_id: selectedProgram, consent, notes }),
+        });
+      }
+      resetRegistrationForm();
       await onRefresh();
       onToast("Pre-registration submitted for adviser review.");
     } catch (caught) {
@@ -807,7 +903,7 @@ function CandidateJourney({
       <div className="journey-main">
         <section className="journey-section">
           <div className="section-title"><div><Heading size="5">Pre-registration</Heading><Text size="2" color="gray">Share a programme choice with the academic team.</Text></div><Badge color="gray" variant="soft">Human review</Badge></div>
-          <form className="stack-form" onSubmit={register}>
+          <form id="registration-form" className="stack-form" onSubmit={register}>
             <Field label="Programme" id="registration-programme">
               <Select.Root value={selectedProgram ? String(selectedProgram) : ""} onValueChange={(value) => setSelectedProgram(Number(value))}>
                 <Select.Trigger id="registration-programme" placeholder="Choose a programme" />
@@ -822,7 +918,11 @@ function CandidateJourney({
               <Text size="2">I agree to share my account and orientation details with the relevant admissions team so they can review this pre-registration request.</Text>
             </label>
             {error && <p className="inline-error" role="alert">{error}</p>}
-            <Button type="submit" disabled={busy || !selectedProgram || !consent}>{busy ? "Submitting…" : "Submit for review"}</Button>
+            <Flex gap="2">
+              <Button type="button" variant="soft" onClick={() => void saveDraft()} disabled={busy || !selectedProgram}>{busy ? "Saving…" : "Save draft"}</Button>
+              {editingRegistrationId !== null && <Button type="button" variant="soft" onClick={resetRegistrationForm} disabled={busy}>Cancel editing</Button>}
+              <Button type="submit" disabled={busy || !selectedProgram || !consent}>{busy ? "Submitting…" : editingRegistrationId !== null ? "Update and submit" : "Submit for review"}</Button>
+            </Flex>
             <Text size="1" color="gray">Submitting a request does not confirm admission or reserve a place.</Text>
           </form>
         </section>
@@ -833,9 +933,11 @@ function CandidateJourney({
             <div className="journey-list">
               {registrations.map((registration) => (
                 <article className="journey-row" key={registration.id}>
-                  <div><Text weight="bold" size="2">{registration.program.title}</Text><Text as="p" size="1" color="gray">{registration.program.institution} / requested {dateLabel(registration.created_at)}</Text></div>
+                  <div><Text weight="bold" size="2">{registration.program.title}</Text><Text as="p" size="1" color="gray">{registration.program.institution} / {registration.status === "draft" ? "saved" : "requested"} {dateLabel(registration.created_at)}</Text></div>
                   <StatusBadge value={registration.status} sample={registration.program.is_sample} />
-                  <Button size="1" variant="soft" onClick={() => void startQuiz(registration.program.id)} disabled={busy}>Prepare for interview</Button>
+                  {registration.status === "draft"
+                    ? <Button size="1" variant="soft" onClick={() => editDraft(registration)} disabled={busy}>Edit draft</Button>
+                    : <Button size="1" variant="soft" onClick={() => void startQuiz(registration.program.id)} disabled={busy}>Prepare for interview</Button>}
                 </article>
               ))}
             </div>
@@ -930,6 +1032,9 @@ function CatalogManager({
     prerequisites: "",
     tuition: "",
     subjects: "",
+    specialties: "",
+    tuition_records: [] as TuitionRecordInput[],
+    admission_requirements: [] as AdmissionRequirementInput[],
     careers: "",
     source_url: "",
     is_sample: false,
@@ -942,9 +1047,33 @@ function CatalogManager({
   const [error, setError] = useState("");
   function startEdit(program: Program) {
     setEditing(program.id);
-    setDraft({ ...program, subjects: program.subjects.join(", "), careers: program.careers.join(", "), source_url: program.source_url ?? "" });
+    setDraft({
+      ...program,
+      subjects: program.subjects.join(", "),
+      specialties: program.specialties.join(", "),
+      tuition_records: program.tuition_records.map(({ id, ...record }) => record),
+      admission_requirements: program.admission_requirements.map(({ id, ...record }) => record),
+      careers: program.careers.join(", "),
+      source_url: program.source_url ?? "",
+    });
   }
   function reset() { setEditing(null); setDraft(blank); }
+  function updateTuitionRecord(index: number, patch: Partial<TuitionRecordInput>) {
+    setDraft((current) => ({
+      ...current,
+      tuition_records: current.tuition_records.map((record, itemIndex) =>
+        itemIndex === index ? { ...record, ...patch } : record
+      ),
+    }));
+  }
+  function updateAdmissionRequirement(index: number, patch: Partial<AdmissionRequirementInput>) {
+    setDraft((current) => ({
+      ...current,
+      admission_requirements: current.admission_requirements.map((requirement, itemIndex) =>
+        itemIndex === index ? { ...requirement, ...patch } : requirement
+      ),
+    }));
+  }
   async function submit(event: FormEvent) {
     event.preventDefault();
     setBusy(true);
@@ -952,7 +1081,10 @@ function CatalogManager({
     const payload = {
       ...draft,
       subjects: draft.subjects.split(",").map((item) => item.trim()).filter(Boolean),
+      specialties: draft.specialties.split(",").map((item) => item.trim()).filter(Boolean),
       careers: draft.careers.split(",").map((item) => item.trim()).filter(Boolean),
+      tuition_records: draft.tuition_records.filter((record) => record.amount > 0),
+      admission_requirements: draft.admission_requirements.filter((record) => record.description.trim()),
       source_url: draft.source_url || null,
     };
     try {
@@ -997,6 +1129,56 @@ function CatalogManager({
             <Field label="Prerequisites" id="catalog-prerequisites"><TextArea id="catalog-prerequisites" value={draft.prerequisites} onChange={(event) => setDraft({ ...draft, prerequisites: event.target.value })} rows={2} /></Field>
             <Field label="Verified tuition and fee information" id="catalog-tuition" hint="Leave blank until an official amount and source are available."><TextArea id="catalog-tuition" value={draft.tuition} onChange={(event) => setDraft({ ...draft, tuition: event.target.value })} rows={2} /></Field>
             <Field label="Subjects, separated by commas" id="catalog-subjects"><TextField.Root id="catalog-subjects" value={draft.subjects} onChange={(event) => setDraft({ ...draft, subjects: event.target.value })} /></Field>
+            <Field label="Specialties, separated by commas" id="catalog-specialties"><TextField.Root id="catalog-specialties" value={draft.specialties} onChange={(event) => setDraft({ ...draft, specialties: event.target.value })} /></Field>
+            <div className="stack-form">
+              <div className="section-title">
+                <div><Heading size="3">Structured tuition</Heading><Text size="1" color="gray">Published rates require an academic year and candidate category.</Text></div>
+                <Button type="button" size="1" variant="soft" onClick={() => setDraft((current) => ({ ...current, tuition_records: [...current.tuition_records, { fee_type: "tuition", amount: 0, currency_code: "TND", academic_year: null, candidate_category: null, billing_period_months: null, annual_increase_percent: null, status: "draft", source_url: null, notes: "" }] }))}>Add fee</Button>
+              </div>
+              {draft.tuition_records.map((record, index) => (
+                <div className="stack-form" key={`tuition-${index}`}>
+                  <div className="form-grid">
+                    <Field label="Fee type" id={`tuition-${index}-type`}>
+                      <Select.Root value={record.fee_type} onValueChange={(fee_type: TuitionRecordInput["fee_type"]) => updateTuitionRecord(index, { fee_type })}><Select.Trigger id={`tuition-${index}-type`} /><Select.Content><Select.Item value="tuition">Tuition</Select.Item><Select.Item value="registration">Registration</Select.Item><Select.Item value="other">Other</Select.Item></Select.Content></Select.Root>
+                    </Field>
+                    <Field label="Amount" id={`tuition-${index}-amount`}><TextField.Root id={`tuition-${index}-amount`} type="number" min="0.01" step="0.01" value={record.amount} onChange={(event) => updateTuitionRecord(index, { amount: Number(event.target.value) })} /></Field>
+                    <Field label="Currency code" id={`tuition-${index}-currency`}><TextField.Root id={`tuition-${index}-currency`} maxLength={3} value={record.currency_code} onChange={(event) => updateTuitionRecord(index, { currency_code: event.target.value })} /></Field>
+                    <Field label="Academic year" id={`tuition-${index}-year`}><TextField.Root id={`tuition-${index}-year`} placeholder="e.g. 2026-2027" value={record.academic_year ?? ""} onChange={(event) => updateTuitionRecord(index, { academic_year: event.target.value || null })} /></Field>
+                    <Field label="Candidate category" id={`tuition-${index}-category`}><TextField.Root id={`tuition-${index}-category`} placeholder="e.g. Tunisian" value={record.candidate_category ?? ""} onChange={(event) => updateTuitionRecord(index, { candidate_category: event.target.value || null })} /></Field>
+                    <Field label="Billing period (months)" id={`tuition-${index}-period`}><TextField.Root id={`tuition-${index}-period`} type="number" min="1" max="24" value={record.billing_period_months ?? ""} onChange={(event) => updateTuitionRecord(index, { billing_period_months: event.target.value ? Number(event.target.value) : null })} /></Field>
+                    <Field label="Annual increase (%)" id={`tuition-${index}-increase`}><TextField.Root id={`tuition-${index}-increase`} type="number" min="0" max="100" step="0.01" value={record.annual_increase_percent ?? ""} onChange={(event) => updateTuitionRecord(index, { annual_increase_percent: event.target.value ? Number(event.target.value) : null })} /></Field>
+                    <Field label="Record status" id={`tuition-${index}-status`}>
+                      <Select.Root value={record.status} onValueChange={(status: TuitionRecordInput["status"]) => updateTuitionRecord(index, { status })}><Select.Trigger id={`tuition-${index}-status`} /><Select.Content><Select.Item value="draft">Draft</Select.Item><Select.Item value="published">Published</Select.Item><Select.Item value="archived">Archived</Select.Item></Select.Content></Select.Root>
+                    </Field>
+                  </div>
+                  <Field label="Fee source URL" id={`tuition-${index}-source`}><TextField.Root id={`tuition-${index}-source`} type="url" value={record.source_url ?? ""} onChange={(event) => updateTuitionRecord(index, { source_url: event.target.value || null })} /></Field>
+                  <Button type="button" size="1" variant="soft" color="red" onClick={() => setDraft((current) => ({ ...current, tuition_records: current.tuition_records.filter((_, itemIndex) => itemIndex !== index) }))}>Remove fee</Button>
+                </div>
+              ))}
+            </div>
+            <div className="stack-form">
+              <div className="section-title">
+                <div><Heading size="3">Structured admission requirements</Heading><Text size="1" color="gray">Published requirements require an academic year and candidate category.</Text></div>
+                <Button type="button" size="1" variant="soft" onClick={() => setDraft((current) => ({ ...current, admission_requirements: [...current.admission_requirements, { requirement_type: "general", description: "", academic_year: null, candidate_category: null, status: "draft", source_url: null }] }))}>Add requirement</Button>
+              </div>
+              {draft.admission_requirements.map((requirement, index) => (
+                <div className="stack-form" key={`admission-${index}`}>
+                  <Field label="Requirement description" id={`admission-${index}-description`}><TextArea id={`admission-${index}-description`} value={requirement.description} onChange={(event) => updateAdmissionRequirement(index, { description: event.target.value })} rows={2} /></Field>
+                  <div className="form-grid">
+                    <Field label="Requirement type" id={`admission-${index}-type`}>
+                      <Select.Root value={requirement.requirement_type} onValueChange={(requirement_type: AdmissionRequirementInput["requirement_type"]) => updateAdmissionRequirement(index, { requirement_type })}><Select.Trigger id={`admission-${index}-type`} /><Select.Content>{["general", "diploma", "subject", "language", "document", "selection", "other"].map((type) => <Select.Item key={type} value={type}>{type}</Select.Item>)}</Select.Content></Select.Root>
+                    </Field>
+                    <Field label="Academic year" id={`admission-${index}-year`}><TextField.Root id={`admission-${index}-year`} placeholder="e.g. 2026-2027" value={requirement.academic_year ?? ""} onChange={(event) => updateAdmissionRequirement(index, { academic_year: event.target.value || null })} /></Field>
+                    <Field label="Candidate category" id={`admission-${index}-category`}><TextField.Root id={`admission-${index}-category`} placeholder="e.g. Tunisian" value={requirement.candidate_category ?? ""} onChange={(event) => updateAdmissionRequirement(index, { candidate_category: event.target.value || null })} /></Field>
+                    <Field label="Record status" id={`admission-${index}-status`}>
+                      <Select.Root value={requirement.status} onValueChange={(status: AdmissionRequirementInput["status"]) => updateAdmissionRequirement(index, { status })}><Select.Trigger id={`admission-${index}-status`} /><Select.Content><Select.Item value="draft">Draft</Select.Item><Select.Item value="published">Published</Select.Item><Select.Item value="archived">Archived</Select.Item></Select.Content></Select.Root>
+                    </Field>
+                  </div>
+                  <Field label="Requirement source URL" id={`admission-${index}-source`}><TextField.Root id={`admission-${index}-source`} type="url" value={requirement.source_url ?? ""} onChange={(event) => updateAdmissionRequirement(index, { source_url: event.target.value || null })} /></Field>
+                  <Button type="button" size="1" variant="soft" color="red" onClick={() => setDraft((current) => ({ ...current, admission_requirements: current.admission_requirements.filter((_, itemIndex) => itemIndex !== index) }))}>Remove requirement</Button>
+                </div>
+              ))}
+            </div>
             <Field label="Career outcomes, separated by commas" id="catalog-careers"><TextField.Root id="catalog-careers" value={draft.careers} onChange={(event) => setDraft({ ...draft, careers: event.target.value })} /></Field>
             <Field label="Official source URL" id="catalog-source"><TextField.Root id="catalog-source" type="url" value={draft.source_url} onChange={(event) => setDraft({ ...draft, source_url: event.target.value })} /></Field>
             <label className="consent-row"><Checkbox checked={draft.is_sample} onCheckedChange={(checked) => setDraft({ ...draft, is_sample: checked === true })} /><Text size="2">This is demonstration data, not official information.</Text></label>
@@ -1021,6 +1203,22 @@ function CatalogManager({
             <Text as="p" size="2"><b>Prerequisites:</b> {viewing?.prerequisites || "Not provided"}</Text>
             <Text as="p" size="2"><b>Tuition:</b> {viewing?.tuition || "Not provided"}</Text>
             <Text as="p" size="2"><b>Subjects:</b> {viewing?.subjects.join(", ") || "Not provided"}</Text>
+            <Text as="p" size="2"><b>Specialties:</b> {viewing?.specialties.join(", ") || "Not provided"}</Text>
+            {viewing?.tuition_records.map((record) => (
+              <Text as="p" size="2" key={`fee-${record.id}`}>
+                <b>{record.fee_type}:</b> {record.amount.toFixed(2)} {record.currency_code}
+                {record.billing_period_months ? ` / ${record.billing_period_months} months` : ""}
+                {record.candidate_category ? ` / ${record.candidate_category}` : ""}
+                {record.academic_year ? ` / ${record.academic_year}` : ""}
+              </Text>
+            ))}
+            {viewing?.admission_requirements.map((requirement) => (
+              <Text as="p" size="2" key={`requirement-${requirement.id}`}>
+                <b>{requirement.requirement_type} requirement:</b> {requirement.description}
+                {requirement.candidate_category ? ` / ${requirement.candidate_category}` : ""}
+                {requirement.academic_year ? ` / ${requirement.academic_year}` : ""}
+              </Text>
+            ))}
             <Text as="p" size="2"><b>Career outcomes:</b> {viewing?.careers.join(", ") || "Not provided"}</Text>
             {viewing?.source_url && <a className="source-link" href={viewing.source_url} target="_blank" rel="noreferrer">Open programme source</a>}
             <Dialog.Close><Button variant="soft">Close</Button></Dialog.Close>
@@ -1128,11 +1326,15 @@ function CandidateWorkspace({
   const [programDetail, setProgramDetail] = useState<Program | null>(null);
   const [recommendations, setRecommendations] = useState<Recommendation[]>([]);
   const [recommendationError, setRecommendationError] = useState("");
+  const [recommendationNote, setRecommendationNote] = useState("");
+  const [recommendationNeedsProfile, setRecommendationNeedsProfile] = useState(false);
   const [comparisonOpen, setComparisonOpen] = useState(false);
   const [summaryError, setSummaryError] = useState("");
   const reduceMotion = useReducedMotion();
   const shortlistedPrograms = programs.filter((program) => shortlistedIds.includes(program.id));
-  const profileComplete = Boolean(profile.current_level && profile.interests.length);
+  const profileComplete = Boolean(
+    (profile.diploma.trim() || profile.current_level.trim()) && profile.interests.length,
+  );
   const hasConfirmedInterview = appointments.some((appointment) => appointment.status === "confirmed");
   const progressStages = [
     profileComplete,
@@ -1206,8 +1408,10 @@ function CandidateWorkspace({
   async function getRecommendations() {
     setRecommendationError("");
     try {
-      const result = await api<{ recommendations: Recommendation[] }>("/api/recommendations", { method: "POST" });
+      const result = await api<RecommendationsResponse>("/api/recommendations", { method: "POST" });
       setRecommendations(result.recommendations);
+      setRecommendationNote(recommendationGuidance(result));
+      setRecommendationNeedsProfile(!result.ready_for_recommendations);
     } catch (error) {
       setRecommendationError(messageOf(error));
     }
@@ -1227,7 +1431,7 @@ function CandidateWorkspace({
         </section>
         {summaryError && <p className="inline-error" role="alert">{summaryError}</p>}
         {recommendationError && <p className="inline-error" role="alert">{recommendationError}</p>}
-        {recommendations.length > 0 && <div className="recommendation-banner"><Text size="2" weight="bold">Exploratory suggestions</Text><Text size="2" color="gray">Interest overlap only, not admissions eligibility. Sample entries are not official.</Text><div className="recommendation-list">{recommendations.map((item) => <div key={item.program.id}><b>{item.program.title}</b><span>{item.interest_overlap}% interest overlap</span><small>{item.explanation}</small></div>)}</div></div>}
+        {(recommendationNote || recommendations.length > 0) && <div className="recommendation-banner"><Text size="2" weight="bold">Exploratory suggestions</Text><Text size="2" color="gray">{recommendationNote || "Profile-to-catalogue keyword overlap only; not eligibility or admission advice. Sample entries are not official."}</Text>{recommendations.length > 0 && <div className="recommendation-list">{recommendations.map((item) => <div key={item.program.id}><b>{item.program.title}</b><span>{item.orientation_match}% profile overlap</span><small>{item.explanation}</small></div>)}</div>}{recommendationNeedsProfile && <Button variant="soft" onClick={onEditProfile}>Complete my orientation profile</Button>}</div>}
         <ProgramList programs={programs} onSelect={setProgramDetail} shortlistedIds={shortlistedIds} onToggleShortlist={onToggleShortlist} />
         <Dialog.Root open={comparisonOpen} onOpenChange={setComparisonOpen}>
           <Dialog.Content className="comparison-dialog" maxWidth="880px">
@@ -1263,6 +1467,22 @@ function CandidateWorkspace({
             <Text as="p" size="2"><b>Prerequisites:</b> {programDetail?.prerequisites || "Not provided"}</Text>
             <Text as="p" size="2"><b>Tuition:</b> {programDetail?.tuition || "Not provided"}</Text>
             <Text as="p" size="2"><b>Subjects:</b> {programDetail?.subjects.join(", ") || "Not provided"}</Text>
+            <Text as="p" size="2"><b>Specialties:</b> {programDetail?.specialties.join(", ") || "Not provided"}</Text>
+            {programDetail?.tuition_records.map((record) => (
+              <Text as="p" size="2" key={`fee-${record.id}`}>
+                <b>{record.fee_type}:</b> {record.amount.toFixed(2)} {record.currency_code}
+                {record.billing_period_months ? ` / ${record.billing_period_months} months` : ""}
+                {record.candidate_category ? ` / ${record.candidate_category}` : ""}
+                {record.academic_year ? ` / ${record.academic_year}` : ""}
+              </Text>
+            ))}
+            {programDetail?.admission_requirements.map((requirement) => (
+              <Text as="p" size="2" key={`requirement-${requirement.id}`}>
+                <b>{requirement.requirement_type} requirement:</b> {requirement.description}
+                {requirement.candidate_category ? ` / ${requirement.candidate_category}` : ""}
+                {requirement.academic_year ? ` / ${requirement.academic_year}` : ""}
+              </Text>
+            ))}
             <Text as="p" size="2"><b>Career outcomes:</b> {programDetail?.careers.join(", ") || "Not provided"}</Text>
             {programDetail?.source_url && <a className="source-link" href={programDetail.source_url} target="_blank" rel="noreferrer">Open official source</a>}
             <Dialog.Close><Button variant="soft">Close</Button></Dialog.Close>

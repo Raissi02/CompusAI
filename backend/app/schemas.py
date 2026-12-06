@@ -1,9 +1,18 @@
 from __future__ import annotations
 
 from datetime import datetime
+from decimal import Decimal
 from typing import Any, Literal
+import unicodedata
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    EmailStr,
+    Field,
+    field_validator,
+    model_validator,
+)
 
 
 Role = Literal["candidate", "academic_iit", "academic_isb", "interviewer", "director", "admin"]
@@ -31,11 +40,91 @@ class CreateUserRequest(RegisterRequest):
 
 class ProfileUpdate(BaseModel):
     preferred_language: str | None = Field(default=None, max_length=32)
+    diploma: str | None = Field(default=None, max_length=120)
     current_level: str | None = Field(default=None, max_length=120)
     grades: dict[str, Any] | None = None
     interests: list[str] | None = Field(default=None, max_length=20)
     goals: str | None = Field(default=None, max_length=2000)
     constraints: str | None = Field(default=None, max_length=1000)
+
+    @field_validator("diploma")
+    @classmethod
+    def trim_diploma(cls, value: str | None) -> str | None:
+        return value.strip() if value is not None else None
+
+
+class TuitionRecordInput(BaseModel):
+    fee_type: Literal["tuition", "registration", "other"] = "tuition"
+    amount: Decimal = Field(gt=0, max_digits=12, decimal_places=2)
+    currency_code: str = Field(min_length=3, max_length=3)
+    academic_year: str | None = Field(default=None, max_length=32)
+    candidate_category: str | None = Field(default=None, max_length=80)
+    billing_period_months: int | None = Field(default=None, ge=1, le=24)
+    annual_increase_percent: Decimal | None = Field(
+        default=None, ge=0, le=100, max_digits=5, decimal_places=2
+    )
+    status: Literal["draft", "published", "archived"] = "draft"
+    source_url: str | None = Field(default=None, max_length=1000)
+    notes: str = Field(default="", max_length=1000)
+
+    @field_validator("currency_code")
+    @classmethod
+    def normalize_currency_code(cls, value: str) -> str:
+        normalized = value.strip().upper()
+        if not normalized.isascii() or not normalized.isalpha():
+            raise ValueError("Currency code must contain three letters.")
+        return normalized
+
+    @field_validator("academic_year", "candidate_category", "source_url")
+    @classmethod
+    def trim_optional_fields(cls, value: str | None) -> str | None:
+        normalized = value.strip() if value is not None else None
+        return normalized or None
+
+    @model_validator(mode="after")
+    def require_scope_for_published_rate(self) -> "TuitionRecordInput":
+        if self.status == "published" and not (
+            self.academic_year and self.candidate_category
+        ):
+            raise ValueError(
+                "Published tuition records require an academic year and candidate category."
+            )
+        return self
+
+
+class AdmissionRequirementInput(BaseModel):
+    requirement_type: Literal[
+        "general", "diploma", "subject", "language", "document", "selection", "other"
+    ] = "general"
+    description: str = Field(min_length=1, max_length=4000)
+    academic_year: str | None = Field(default=None, max_length=32)
+    candidate_category: str | None = Field(default=None, max_length=80)
+    status: Literal["draft", "published", "archived"] = "draft"
+    source_url: str | None = Field(default=None, max_length=1000)
+
+    @field_validator("description")
+    @classmethod
+    def trim_description(cls, value: str) -> str:
+        normalized = value.strip()
+        if not normalized:
+            raise ValueError("Requirement descriptions cannot be blank.")
+        return normalized
+
+    @field_validator("academic_year", "candidate_category", "source_url")
+    @classmethod
+    def trim_optional_fields(cls, value: str | None) -> str | None:
+        normalized = value.strip() if value is not None else None
+        return normalized or None
+
+    @model_validator(mode="after")
+    def require_scope_for_published_requirement(self) -> "AdmissionRequirementInput":
+        if self.status == "published" and not (
+            self.academic_year and self.candidate_category
+        ):
+            raise ValueError(
+                "Published admission requirements require an academic year and candidate category."
+            )
+        return self
 
 
 class ProgramInput(BaseModel):
@@ -48,12 +137,38 @@ class ProgramInput(BaseModel):
     prerequisites: str = Field(default="", max_length=4000)
     tuition: str = Field(default="", max_length=1000)
     subjects: list[str] = Field(default_factory=list, max_length=40)
+    specialties: list[str] | None = Field(default=None, max_length=40)
+    tuition_records: list[TuitionRecordInput] | None = Field(default=None, max_length=50)
+    admission_requirements: list[AdmissionRequirementInput] | None = Field(
+        default=None, max_length=50
+    )
     careers: list[str] = Field(default_factory=list, max_length=40)
     source_url: str | None = Field(default=None, max_length=1000)
     is_sample: bool = True
     is_active: bool = True
     status: Literal["draft", "published", "archived"] = "published"
     valid_until: datetime | None = None
+
+    @field_validator("subjects", "careers", "specialties", mode="before")
+    @classmethod
+    def normalize_labels(cls, values: list[str] | None) -> list[str] | None:
+        if values is None:
+            return None
+        if not isinstance(values, list):
+            raise ValueError("Catalogue labels must be provided as a list.")
+        labels: list[str] = []
+        seen: set[str] = set()
+        for value in values:
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError("Catalogue labels must be non-empty strings.")
+            label = " ".join(unicodedata.normalize("NFKC", value).split())
+            if len(label) > 160:
+                raise ValueError("Catalogue labels must be 160 characters or fewer.")
+            key = label.casefold()
+            if key not in seen:
+                labels.append(label)
+                seen.add(key)
+        return labels
 
 
 class MessageInput(BaseModel):
@@ -62,13 +177,31 @@ class MessageInput(BaseModel):
 
 class RegistrationInput(BaseModel):
     program_id: int
-    consent: bool
+    consent: bool = False
+    save_as_draft: bool = False
     notes: str = Field(default="", max_length=2000)
 
     @model_validator(mode="after")
-    def require_consent(self) -> "RegistrationInput":
-        if not self.consent:
+    def validate_submission_or_draft(self) -> "RegistrationInput":
+        if self.save_as_draft and self.consent:
+            raise ValueError("Consent is collected when a draft is submitted.")
+        if not self.save_as_draft and not self.consent:
             raise ValueError("Consent is required before creating a pre-registration.")
+        return self
+
+
+class RegistrationDraftInput(BaseModel):
+    program_id: int
+    notes: str = Field(default="", max_length=2000)
+
+
+class RegistrationSubmit(BaseModel):
+    consent: bool
+
+    @model_validator(mode="after")
+    def require_consent(self) -> "RegistrationSubmit":
+        if not self.consent:
+            raise ValueError("Consent is required before submitting a pre-registration.")
         return self
 
 
@@ -102,6 +235,9 @@ class ProgramResponse(BaseModel):
     duration: str
     prerequisites: str
     subjects: list[str]
+    specialties: list[str] = Field(default_factory=list)
+    tuition_records: list[dict[str, Any]] = Field(default_factory=list)
+    admission_requirements: list[dict[str, Any]] = Field(default_factory=list)
     careers: list[str]
     source_url: str | None
     is_sample: bool

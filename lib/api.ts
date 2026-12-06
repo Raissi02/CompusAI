@@ -14,6 +14,41 @@ export interface User {
   institution: "IIT" | "ISB" | null;
 }
 
+export interface TuitionRecord {
+  id: number;
+  fee_type: "tuition" | "registration" | "other";
+  amount: number;
+  currency_code: string;
+  academic_year: string | null;
+  candidate_category: string | null;
+  billing_period_months: number | null;
+  annual_increase_percent: number | null;
+  status: "draft" | "published" | "archived";
+  source_url: string | null;
+  notes: string;
+}
+
+export type TuitionRecordInput = Omit<TuitionRecord, "id">;
+
+export interface AdmissionRequirement {
+  id: number;
+  requirement_type:
+    | "general"
+    | "diploma"
+    | "subject"
+    | "language"
+    | "document"
+    | "selection"
+    | "other";
+  description: string;
+  academic_year: string | null;
+  candidate_category: string | null;
+  status: "draft" | "published" | "archived";
+  source_url: string | null;
+}
+
+export type AdmissionRequirementInput = Omit<AdmissionRequirement, "id">;
+
 export interface Program {
   id: number;
   code: string;
@@ -25,6 +60,9 @@ export interface Program {
   prerequisites: string;
   tuition: string;
   subjects: string[];
+  specialties: string[];
+  tuition_records: TuitionRecord[];
+  admission_requirements: AdmissionRequirement[];
   careers: string[];
   source_url: string | null;
   is_sample: boolean;
@@ -33,6 +71,7 @@ export interface Program {
 
 export interface Profile {
   preferred_language: string;
+  diploma: string;
   current_level: string;
   grades: Record<string, string>;
   interests: string[];

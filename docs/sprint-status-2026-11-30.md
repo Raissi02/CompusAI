@@ -6,6 +6,10 @@
 **Legend:** **Done** = shipped & verified in code · **Partial** = part exists, key requirements missing · **Missing** = not built
 
 > Board caveat: **no task is marked Done on Visiora** (Active sprint 0/28; Ended sprint 0/25). The statuses below reflect the codebase, not the tracker. Statuses must be promoted on the board with proofs.
+>
+> The board and scorecards below are a historical 2026-11-30 snapshot. For the
+> updated implementation status as of 2026-12-06, see the final section of this
+> document. Visiora task statuses and proofs have not been updated.
 
 ---
 
@@ -118,7 +122,7 @@ Goal: *Concevoir et mettre en place les fondations techniques… architecture, b
 5. **Catalog normalization** (specialties/subjects tables) (SA-12/18/20).
 6. **LLM evaluation** (SA-32/33/34/38): multi-model comparison, dialect/Arabizi set, comprehensive dialogue tests.
 
-## Implementation progress (2026-11-30)
+## Historical implementation progress (2026-11-30)
 
 Completed on the shared blocker (working tree, not yet committed):
 
@@ -126,7 +130,7 @@ Completed on the shared blocker (working tree, not yet committed):
   `version`, `status`, `published_at`, `valid_until`; `Program` gained `status`, `valid_until`.
 - **Document versions + sync job tracking**: new `DocumentVersion` and `DocumentSyncJob` tables
   (status/attempts/chunks/error/object_title) with cascade + standalone delete-history jobs.
-- **Alembic migration `0003_document_versions_publication`** — idempotent (safe on a fresh DB
+- **Alembic migration `0003_doc_versions_pub`** — idempotent (safe on a fresh DB
   where `0001` already built the current schema); verified end-to-end with `alembic upgrade head`.
 - **Retrieval gating**: both chunk search and legacy search only consider `status = "published"`
   documents.
@@ -141,7 +145,7 @@ Completed on the shared blocker (working tree, not yet committed):
 - **Dev DB** rebuilt: old `smartcampus.db` backed up and removed; next backend start recreates the
   schema (with the new columns/tables) and reseeds via Ollama/bge-m3.
 
-Still open after this change:
+Open at that checkpoint (superseded by the current status below):
 
 - File storage + PDF/DOCX extraction (SA-44) — documents are still plain text.
 - True background worker/queue for indexing (SA-49) — jobs are recorded synchronously; retry is
@@ -151,8 +155,82 @@ Still open after this change:
   but no live PG was provisioned/verified.
 - Catalogue normalization (specialties/subjects tables) still pending.
 
-## Next implementation order
+## Planned order at that checkpoint (superseded by the current status below)
 1. File upload + PDF/DOCX extraction (SA-44) and file-backed metadata.
 2. Real background indexing worker + retry/backoff (SA-49) reusing `DocumentSyncJob`.
 3. Equivalence service (SA-70/71/72).
 4. Interview engine (SA-78/79/80).
+
+## Current implementation progress (2026-12-06)
+
+This section updates the code assessment; it does not change the Visiora board.
+“Done” here means the core capability is present and has focused validation.
+It does not imply production readiness or institutional approval.
+
+### Foundations and structured catalogue
+
+| Area | Current status | Evidence / remaining work |
+|---|---|---|
+| PostgreSQL and migrations (SA-16/17) | Done | PostgreSQL/pgvector compatibility was verified; configured database is at migration head `0006_orient_profile`. |
+| Normalized catalogue (SA-12/18/21) | Partial | Many-to-many subjects and specialties plus year/category-scoped tuition and admission records exist. Legacy text is preserved; unverified imported rules remain drafts, and full institutional verification is outstanding. |
+| Programme API (SA-20) | Done | Admin CRUD, filters, publication/validity visibility, and deletion safeguards are implemented and covered by workflow tests. |
+| Catalogue reliability (SA-22) | Partial | API validation, authorization, publication, and compatibility tests exist; broader production and institutional-data acceptance testing remains. |
+| Actors and workflow design (SA-3/4/5) | Partial | API/access boundaries and the SA-61 architecture decision are documented. Equivalence and adaptive-interview processes still need approved requirements. |
+
+### SA-39 — Document management and knowledge base
+
+| Task | Current status | Evidence / remaining work |
+|---|---|---|
+| SA-41/42 | Partial | Admin text-document create/read/update/publish/delete, metadata, versions, and sync-job records exist. Binary file storage and upload are not implemented. |
+| SA-44 | Missing | PDF/DOCX upload and extraction are not implemented. |
+| SA-45/46 | Done | Passage chunking, multilingual embeddings, source citations, publication and expiry filters, and PostgreSQL pgvector support are present. |
+| SA-48 | Partial | Version and sync-job history exist; there is no complete field-level audit log. |
+| SA-49 | Partial | Indexing/job states are recorded, but indexing runs synchronously; there is no worker queue or automatic retry/backoff. |
+| SA-50 | Partial | Failed jobs can be retried explicitly and errors are retained; robust asynchronous retry and operational monitoring remain. |
+
+### SA-51 — Retrieval and answer reliability
+
+| Task | Current status | Evidence / remaining work |
+|---|---|---|
+| SA-53/54/55 | Done | Published, non-expired source retrieval; hybrid lexical/vector ranking; passage citations; and an explicit no-reliable-source response. Hashed offline vectors require lexical evidence. |
+| SA-57/58 | Partial | The checked-in smoke suite covers French, English, Arabizi, Arabic script, eight retrieval cases, recall@4/MRR, and one unanswerable question. This is not a reviewed quality, fairness, or dialect benchmark; expand and validate the golden set. |
+| SA-32/33/34/38 | Partial | Provider/model comparison and language handling exist, but broad multi-model, dialogue, and dialect evaluation has not been completed. |
+
+### SA-59 — Agent and orientation
+
+| Task | Current status | Evidence / remaining work |
+|---|---|---|
+| SA-61 | Done | Architecture trade-offs and agent/backend/human responsibilities are documented. |
+| SA-62/65 | Done | The agent can call allowlisted read-only programme and official-source searches, with strict schemas, citation propagation, and at most one tool call per turn. |
+| SA-63 | Partial | Role checks, guest limits, tool argument validation, read-only scope, and consent boundaries exist. Broader security/privacy review and any write-action confirmation workflow remain. |
+| SA-66 | Partial | Candidate profile captures diploma, study level, domains, and goals; recommendations explain catalogue overlap and indicate missing fields. They remain exploratory; guided-chat and live user-relevance validation remain. |
+| SA-67 | Missing | There is no API or UI for administrators to configure the agent’s allowed sources/tools. |
+
+### SA-68 — Pre-registration, equivalence, and interview
+
+| Task | Current status | Evidence / remaining work |
+|---|---|---|
+| SA-74 | Partial | Candidates can save/edit private drafts and explicitly submit with consent. Drafts are hidden from academic reviewers until submission. |
+| SA-70/71/72 | Missing | No equivalence dossier, subject comparison, or human-decision workflow. |
+| SA-75 | Partial | Appointment proposals and candidate confirmation exist; slot availability/conflict prevention and calendar integration remain. |
+| SA-76 | Missing | The agent does not collect or submit pre-registration or appointment actions. |
+| SA-78 | Partial | A basic questionnaire/summary exists; reviewed question banks, reference answers, difficulty, and scoring criteria are absent. |
+| SA-79/80 | Missing | No adaptive interview or evidence-based competency report. |
+
+### Validation and release caveats
+
+- The latest recorded backend workflow run passed **18 tests** using the default
+  isolated SQLite test setup; `npm run typecheck` passed.
+- PostgreSQL compatibility was previously exercised with a **12-test** workflow
+  run against fresh and upgraded schemas. Subsequent migrations through 0006
+  were applied to the configured PostgreSQL database; do not interpret that
+  earlier test count as a full PostgreSQL run of every later feature test.
+- Automated tool-calling tests use mocked provider responses. A live
+  function-calling run and full candidate-browser acceptance test have not been
+  recorded for the latest changes.
+- Recommendations and interview summaries are advisory only. Admission,
+  equivalence, and final competency decisions remain with authorized humans.
+- Current detailed architecture, endpoint contracts, migration notes, and
+  operator/test guidance are in
+  [architecture-and-api.md](architecture-and-api.md) and
+  [implementation-handover-2026-12-06.md](implementation-handover-2026-12-06.md).

@@ -3,8 +3,10 @@ import os
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.catalog import seed_legacy_catalogue_drafts, sync_program_catalog
 from app.models import DocumentVersion, KnowledgeDocument, Program, User, utc_now
 from app.rag import embed, ensure_document_chunks
+from app.schemas import ProgramInput
 from app.security import hash_password
 
 
@@ -788,9 +790,12 @@ async def seed_demo_data(db: Session) -> None:
     if os.getenv("SEED_DEMO_DATA", "true").casefold() != "true":
         return
 
+    new_programs: list[Program] = []
     for item in PROGRAMS:
         if db.scalar(select(Program).where(Program.code == item["code"])) is None:
-            db.add(Program(**item, is_sample=False, is_active=True))
+            program = Program(**item, is_sample=False, is_active=True)
+            db.add(program)
+            new_programs.append(program)
 
     for item in KNOWLEDGE_DOCUMENTS:
         if db.scalar(
@@ -804,6 +809,24 @@ async def seed_demo_data(db: Session) -> None:
                     embedding=await embed(f'{item["title"]} {item["content"]}'),
                 )
             )
+
+    db.flush()
+    for program in db.scalars(select(Program)):
+        if not program.subject_entities and program.subjects:
+            sync_program_catalog(
+                db,
+                program,
+                ProgramInput(
+                    code=program.code,
+                    institution=program.institution,
+                    title=program.title,
+                    level=program.level,
+                    subjects=program.subjects,
+                ),
+            )
+
+    for program in new_programs:
+        seed_legacy_catalogue_drafts(program)
 
     db.flush()
     for document in db.scalars(select(KnowledgeDocument)):
