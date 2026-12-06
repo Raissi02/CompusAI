@@ -35,8 +35,8 @@ Set-Location 'D:\Testfarm\CompusAI'
 npm install
 if (-not (Test-Path .env.local)) { Copy-Item .env.local.example .env.local }
 if (-not (Test-Path backend\.env)) { Copy-Item backend\.env.example backend\.env }
-if (-not (Test-Path backend\.venv)) { python -m venv backend\.venv }
-.\backend\.venv\Scripts\python.exe -m pip install -r backend\requirements.txt
+if (-not (Test-Path .venv)) { python -m venv .venv }
+.\.venv\Scripts\python.exe -m pip install -r backend\requirements.txt
 ```
 
 Review `backend\.env` before launch; the example uses the local SQLite database.
@@ -56,7 +56,7 @@ In terminal 2, start the backend:
 
 ```powershell
 Set-Location 'D:\Testfarm\CompusAI\backend'
-.\.venv\Scripts\python.exe -m uvicorn app.main:app --reload --env-file .env
+..\.venv\Scripts\python.exe -m uvicorn app.main:app --reload --env-file .env
 ```
 
 Open `http://localhost:3000`. Interactive API documentation is at
