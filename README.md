@@ -13,32 +13,76 @@ A standalone, demo-ready university-orientation and admissions workflow based on
 - In-app notification records, optional SMTP delivery, live database statistics, document indexing, and an admin-triggered language/retrieval evaluation suite.
 - PostgreSQL schema migration and a SQLite local-development path.
 
+Architecture, roles, endpoint groups, catalogue filters, and API error behavior
+are documented in [docs/architecture-and-api.md](docs/architecture-and-api.md).
+The implementation history, validation evidence, migration ledger, and remaining
+work are summarized in [docs/implementation-handover-2026-12-06.md](docs/implementation-handover-2026-12-06.md).
+
 Official study data, admission decisions, and appointment availability are not invented. The seeded catalogue and knowledge sources are transcribed from the public pages of IIT (Institut International de Technologie) and ISB (International School of Business), Sfax, with a `source_url` on every programme and document. Fields the institutions do not publish (IIT application deadlines, total duration of one licence, ISB tuition) are recorded as "to confirm" and must be routed to admissions rather than guessed. The single fee-estimate document is marked `is_sample=true` and is explicitly non-official. Re-check published fees before any demo, and keep demo questionnaire completion separate from any knowledge or admission score.
 
 ## Run locally on Windows
 
-Use Python 3.8+ and Node.js 20+. Run these commands from the workspace root.
+Use Python 3.8+ and Node.js 20+. These commands assume this checkout is at
+`D:\Testfarm\CompusAI`; replace that path if you cloned it elsewhere. Each block
+sets its own working directory, so it can be pasted into a new PowerShell tab.
+The setup commands are safe to rerun: they create local environment files only
+when missing.
 
-1. Install frontend packages and start Next.js:
+### One-time setup
 
-   ```powershell
-   npm install
-   Copy-Item .env.local.example .env.local
-   npm run dev
-   ```
+```powershell
+Set-Location 'D:\Testfarm\CompusAI'
+npm install
+if (-not (Test-Path .env.local)) { Copy-Item .env.local.example .env.local }
+if (-not (Test-Path backend\.env)) { Copy-Item backend\.env.example backend\.env }
+if (-not (Test-Path .venv)) { python -m venv .venv }
+.\.venv\Scripts\python.exe -m pip install -r backend\requirements.txt
+```
 
-2. In a second terminal, set up and start FastAPI:
+Review `backend\.env` before launch; the example uses the local SQLite database.
+Do not copy the example over an existing `.env` or use a production database for
+a demo.
 
-   ```powershell
-   python -m venv .venv
-   .\.venv\Scripts\Activate.ps1
-   python -m pip install -r backend\requirements.txt
-   Copy-Item backend\.env.example backend\.env
-   Set-Location backend
-   uvicorn app.main:app --reload --env-file .env
-   ```
+### Start the app
 
-3. Open `http://localhost:3000`. Interactive API documentation is at `http://127.0.0.1:8000/docs`.
+In terminal 1, start the frontend from the repository root:
+
+```powershell
+Set-Location 'D:\Testfarm\CompusAI'
+npm run dev
+```
+
+In terminal 2, start the backend:
+
+```powershell
+Set-Location 'D:\Testfarm\CompusAI\backend'
+..\.venv\Scripts\python.exe -m uvicorn app.main:app --reload --env-file .env
+```
+
+Open `http://localhost:3000`. Interactive API documentation is at
+`http://127.0.0.1:8000/docs`. Stop each server with `Ctrl+C` in its terminal.
+
+### Optional: use local Ollama models
+
+Ensure Ollama is running (on Windows, start the Ollama app; if it is not already
+running, use `ollama serve` in a separate terminal). Pull the models once:
+
+```powershell
+ollama pull bge-m3
+ollama pull qwen2.5:3b
+```
+
+To use Ollama for chat and embeddings, run these commands in terminal 2 before
+the backend startup command above:
+
+```powershell
+Set-Location 'D:\Testfarm\CompusAI\backend'
+$env:OPENAI_BASE_URL = "http://127.0.0.1:11434/v1"
+$env:OPENAI_API_KEY = "ollama"
+$env:CHAT_MODEL = "qwen2.5:3b"
+$env:EMBEDDING_MODEL = "bge-m3"
+$env:EMBEDDING_DIMENSIONS = "1024"
+```
 
 The default development database is `backend\smartcampus.db`. The app creates its local schema and seeds IIT/ISB programme and knowledge-source records transcribed from the institutions' public pages (plus one clearly labelled non-official fee estimate). A new candidate can register in the app. Development-only staff accounts are seeded when `SEED_DEMO_DATA=true`:
 
@@ -89,15 +133,15 @@ Set these in `backend\.env` only when you have chosen and configured the provide
 | `OPENAI_API_KEY`, `OPENAI_BASE_URL`, `CHAT_MODEL` | OpenAI-compatible assistant responses |
 | `EMBEDDING_MODEL`, `EMBEDDING_DIMENSIONS` | Document/query embeddings; dimensions must match |
 | `TRANSCRIPTION_MODEL` | Audio transcription endpoint, default `whisper-1` |
-| `EVALUATION_MODELS` | Comma-separated chat models for the six fixed evaluation prompts |
+| `EVALUATION_MODELS` | Comma-separated chat models for provider comparison prompts |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_FROM`, `SMTP_USE_TLS` | Email notifications |
 | `FRONTEND_ORIGINS` | Comma-separated allowed browser origins |
 
-When SMTP is not configured, notification events are stored in the candidate workspace and marked `not_configured`; they are not reported as sent. Appointment times are manually proposed and confirmed by the candidate; no external calendar is connected. The evaluation endpoint `/api/admin/evaluations` is an admin-triggered smoke test, not proof of answer quality or dialect competence. Provider comparisons send six fixed prompts per configured model and may incur charges. Without an embedding provider, retrieval uses lexical overlap over the available text instead of treating hashed demo vectors as semantic embeddings.
+When SMTP is not configured, notification events are stored in the candidate workspace and marked `not_configured`; they are not reported as sent. Appointment times are manually proposed and confirmed by the candidate; proposed and confirmed appointments reserve globally non-overlapping intervals, but no external calendar is connected. The evaluation endpoint `/api/admin/evaluations` is an admin-triggered smoke test, not proof of answer quality or dialect competence. It reports recall@4 and mean reciprocal rank over eight retrieval cases, checks one unanswerable question, and compares six fixed prompts per configured provider model; provider comparisons may incur charges. Without an embedding provider, retrieval uses lexical overlap over the available text instead of treating hashed demo vectors as semantic embeddings.
 
-### Local Ollama on CPU
+### Local Ollama
 
-Ollama can serve both chat and embeddings without a cloud key. Pull a multilingual embedder and a non-reasoning chat model, then point the backend at it:
+Ollama can serve both chat and embeddings without a cloud key. It uses a supported GPU when available and otherwise falls back to CPU. Pull a multilingual embedder and a non-reasoning chat model, then point the backend at it:
 
 ```powershell
 ollama pull bge-m3
@@ -112,7 +156,7 @@ EMBEDDING_MODEL=bge-m3
 EMBEDDING_DIMENSIONS=1024
 ```
 
-When the configured endpoint is Ollama, the backend uses Ollama's native `/api/chat` with thinking disabled, so reasoning models do not leak chain-of-thought into answers; other OpenAI-compatible providers keep using `/v1/chat/completions`. Rebuild the database after changing the embedding model or dimensions. On a CPU-only machine, expect roughly 30–45 seconds per composed answer.
+When the configured endpoint is Ollama, the backend uses Ollama's native `/api/chat` with thinking disabled, so reasoning models do not leak chain-of-thought into answers; other OpenAI-compatible providers keep using `/v1/chat/completions`. Rebuild the database after changing the embedding model or dimensions. Performance depends on the selected model, available memory, and whether GPU acceleration is available; CPU-only inference can be substantially slower.
 
 ## Roles and human review
 
@@ -136,5 +180,19 @@ From the `backend\` directory after activating the virtual environment:
 ```powershell
 python -m unittest discover -s tests -v
 ```
+
+For an isolated PostgreSQL integration run, first apply the schema to a dedicated
+test database, then point the workflow tests at that same database:
+
+```powershell
+$env:DATABASE_URL = "postgresql+psycopg://<test-user>:<password>@localhost:55432/smartcampus_test"
+python -m alembic upgrade head
+$env:TEST_DATABASE_URL = $env:DATABASE_URL
+python -m unittest discover -s tests -v
+```
+
+Use only a disposable test database here; the workflow tests create and modify
+records. The tests continue to use a temporary SQLite database when
+`TEST_DATABASE_URL` is unset.
 
 Never expose the development server or PostgreSQL to an untrusted network. Before deployment, configure production secrets, HTTPS, trusted origins, backups, SMTP/calendar providers, verified institutional content, retention policy, and a reviewed security/privacy process.

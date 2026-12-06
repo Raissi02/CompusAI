@@ -59,6 +59,29 @@ CASES = [
         "expected_source": "ISB — Masters, MBA et admission",
         "question": "Which master programmes does ISB offer?",
     },
+    {
+        "id": "arabizi-iit-prepa",
+        "language": "Arabizi",
+        "fallback": "fr",
+        "institution": "IIT",
+        "expected_source": "IIT — Cycle préparatoire",
+        "question": "Kifech n7eb na3ref frais cycle preparatoire IIT?",
+    },
+    {
+        "id": "tunisian-arabic-iit-prepa",
+        "language": "Tunisian Arabic / Arabic script",
+        "fallback": "fr",
+        "institution": "IIT",
+        "expected_source": "IIT — Cycle préparatoire",
+        "question": "شنوة شروط cycle préparatoire IIT؟",
+    },
+]
+
+UNANSWERABLE_CASES = [
+    {
+        "id": "unanswerable-australia-capital",
+        "question": "Quelle est la capitale de l'Australie ?",
+    }
 ]
 
 
@@ -69,9 +92,15 @@ async def evaluate_language_and_retrieval(db: Session) -> dict[str, Any]:
         detected = detect_language(case["question"], case.get("fallback", "fr"))
         hits = await search_chunk_hits(db, case["question"])
         relevant = any(hit.document.institution == case["institution"] for hit in hits)
-        expected_source_retrieved = any(
-            hit.document.title == case["expected_source"] for hit in hits
+        expected_source_rank = next(
+            (
+                rank
+                for rank, hit in enumerate(hits, start=1)
+                if hit.document.title == case["expected_source"]
+            ),
+            None,
         )
+        expected_source_retrieved = expected_source_rank is not None
         profile = SimpleNamespace(interests=[], current_level="", goals="", updated_at=None)
         extract_profile_hints(profile, case["question"])
         results.append(
@@ -84,6 +113,12 @@ async def evaluate_language_and_retrieval(db: Session) -> dict[str, Any]:
                 "retrieved_institution": relevant,
                 "expected_source": case["expected_source"],
                 "expected_source_retrieved": expected_source_retrieved,
+                "expected_source_rank": expected_source_rank,
+                "reciprocal_rank": (
+                    round(1 / expected_source_rank, 4)
+                    if expected_source_rank is not None
+                    else 0.0
+                ),
                 "retrieved_chunks": [
                     {
                         "document": hit.document.title,
@@ -101,6 +136,25 @@ async def evaluate_language_and_retrieval(db: Session) -> dict[str, Any]:
                 "latency_ms": round((time.perf_counter() - started) * 1000, 1),
             }
         )
+    unanswerable_results = []
+    for case in UNANSWERABLE_CASES:
+        hits = await search_chunk_hits(db, case["question"])
+        unanswerable_results.append(
+            {
+                "id": case["id"],
+                "question": case["question"],
+                "passed": not hits,
+                "retrieved_sources": [hit.document.title for hit in hits],
+            }
+        )
+    expected_source_recall_at_4 = sum(
+        result["expected_source_rank"] is not None
+        and result["expected_source_rank"] <= 4
+        for result in results
+    ) / len(results)
+    mean_reciprocal_rank = sum(
+        result["reciprocal_rank"] for result in results
+    ) / len(results)
     checks = [
         {
             "metric": "language_detection",
@@ -118,15 +172,38 @@ async def evaluate_language_and_retrieval(db: Session) -> dict[str, Any]:
             "score": sum(result["expected_source_retrieved"] for result in results)
             / len(results),
         },
+        {
+            "metric": "expected_source_recall_at_4",
+            "passed": expected_source_recall_at_4 == 1.0,
+            "score": round(expected_source_recall_at_4, 4),
+        },
+        {
+            "metric": "mean_reciprocal_rank",
+            "passed": all(result["expected_source_retrieved"] for result in results),
+            "score": round(mean_reciprocal_rank, 4),
+        },
+        {
+            "metric": "unanswerable_rejection",
+            "passed": all(result["passed"] for result in unanswerable_results),
+            "score": sum(result["passed"] for result in unanswerable_results)
+            / len(unanswerable_results),
+        },
     ]
     return {
-        "suite": "smoke-tests, not an academic or model-quality benchmark",
+        "suite": "retrieval smoke tests with recall@4 and MRR; not an academic or model-quality benchmark",
         "cases": results,
         "checks": checks,
+        "unanswerable_cases": unanswerable_results,
+        "retrieval_metrics": {
+            "recall_at_4": round(expected_source_recall_at_4, 4),
+            "mrr": round(mean_reciprocal_rank, 4),
+            "relevant_source_per_case": 1,
+        },
         "limitations": (
-            "Six hand-written routing and retrieval cases do not establish answer quality, "
-            "dialect coverage, admissions accuracy, or fairness. Load official source material "
-            "and an academically reviewed evaluation set before using this for model selection."
+            "Eight hand-written routing and retrieval cases and one unanswerable case do not "
+            "establish answer quality, dialect coverage, admissions accuracy, or fairness. "
+            "Load official source material and an academically reviewed evaluation set before "
+            "using this for model selection."
         ),
     }
 
@@ -135,7 +212,7 @@ async def compare_configured_models(db: Session, models: list[str]) -> list[dict
     comparisons: list[dict[str, Any]] = []
     for model in models[:3]:
         responses = []
-        for case in CASES:
+        for case in CASES[:6]:
             hits = await search_chunk_hits(db, case["question"])
             start = time.perf_counter()
             answer = await answer_with_hits(
