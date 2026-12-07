@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 import hashlib
 import os
@@ -18,9 +19,11 @@ from fastapi import (
     Depends,
     FastAPI,
     File,
+    Form,
     Header,
     HTTPException,
     Query,
+    Response,
     UploadFile,
     status,
 )
@@ -43,34 +46,43 @@ from app.agent import (
 from app.database import SessionLocal, get_db, initialize_database
 from app.models import (
     Appointment,
+    AppointmentSlot,
     AgentPolicy,
     AgentPolicyAuditEntry,
     CandidateProfile,
     Conversation,
+    DocumentAuditLog,
     DocumentSyncJob,
     DocumentVersion,
     EquivalenceDossier,
     EquivalenceDossierSubject,
     GuestSession,
     KnowledgeDocument,
+    KnowledgeDocumentFile,
     Message,
     Notification,
     PreRegistration,
+    PublicSubmission,
     Program,
     Quiz,
     User,
     utc_now,
 )
 from app.rag import (
-    embed,
-    ensure_document_chunks,
-    reindex_documents,
+    local_embedding,
     search_chunk_hits,
 )
+from app.document_ingestion import (
+    MAX_DOCUMENT_FILE_BYTES,
+    DocumentExtractionError,
+    extract_document_text,
+)
+from app.document_jobs import run_document_sync_worker
 from app.schemas import (
     AgentPolicyInput,
     AgentPolicyResponse,
     AppointmentInput,
+    AppointmentSlotInput,
     ConversationCreate,
     CreateUserRequest,
     DocumentInput,
@@ -84,6 +96,10 @@ from app.schemas import (
     ProfileUpdate,
     ProgramInput,
     PreregistrationRecapInput,
+    PublicAdmissionInput,
+    PublicContactInput,
+    NewsletterInput,
+    QuizAnswerInput,
     QuizSubmission,
     RegisterRequest,
     RegistrationDraftInput,
@@ -97,6 +113,7 @@ from app.seed import seed_demo_data
 
 logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"))
 logger = logging.getLogger(__name__)
+_document_sync_worker_task: asyncio.Task[None] | None = None
 app = FastAPI(
     title="SmartCampus AI API",
     description=(
@@ -107,7 +124,9 @@ app = FastAPI(
 )
 origins = [
     origin.strip()
-    for origin in os.getenv("FRONTEND_ORIGINS", "http://localhost:3000").split(",")
+    for origin in os.getenv(
+        "FRONTEND_ORIGINS", "http://localhost:3000,http://localhost:3001"
+    ).split(",")
     if origin.strip()
 ]
 app.add_middleware(
@@ -126,6 +145,7 @@ REVIEW_ROLES = {"academic_iit", "academic_isb", "admin"}
 
 @app.on_event("startup")
 async def startup() -> None:
+    global _document_sync_worker_task
     if os.getenv("APP_ENV", "development") == "production" and len(
         os.getenv("JWT_SECRET", "")
     ) < 32:
@@ -133,6 +153,20 @@ async def startup() -> None:
     initialize_database()
     with SessionLocal() as db:
         await seed_demo_data(db)
+    if os.getenv("DOCUMENT_SYNC_WORKER_ENABLED", "true").casefold() == "true":
+        _document_sync_worker_task = asyncio.create_task(run_document_sync_worker())
+
+
+@app.on_event("shutdown")
+async def shutdown() -> None:
+    global _document_sync_worker_task
+    if _document_sync_worker_task is not None:
+        _document_sync_worker_task.cancel()
+        try:
+            await _document_sync_worker_task
+        except asyncio.CancelledError:
+            pass
+        _document_sync_worker_task = None
 
 
 def current_user(
@@ -523,6 +557,26 @@ def serialize_program(
     }
 
 
+def api_success(data: Any) -> dict[str, Any]:
+    return {"success": True, "data": data, "error": None}
+
+
+def serialize_public_submission(submission: PublicSubmission) -> dict[str, Any]:
+    return {
+        "id": submission.id,
+        "kind": submission.kind,
+        "name": submission.name,
+        "email": submission.email,
+        "phone": submission.phone,
+        "institution": submission.institution,
+        "program": submission.program,
+        "message": submission.message,
+        "status": submission.status,
+        "consent_at": submission.consent_at,
+        "created_at": submission.created_at,
+    }
+
+
 def serialize_profile(profile: CandidateProfile | None) -> dict[str, Any] | None:
     if profile is None:
         return None
@@ -561,6 +615,19 @@ def serialize_appointment(appointment: Appointment) -> dict[str, Any]:
         "status": appointment.status,
         "notes": appointment.notes,
         "created_at": appointment.created_at,
+    }
+
+
+def serialize_appointment_slot(slot: AppointmentSlot) -> dict[str, Any]:
+    return {
+        "id": slot.id,
+        "starts_at": slot.starts_at,
+        "duration_minutes": slot.duration_minutes,
+        "mode": slot.mode,
+        "location": slot.location,
+        "status": slot.status,
+        "appointment_id": slot.appointment_id,
+        "created_at": slot.created_at,
     }
 
 
@@ -752,6 +819,135 @@ def list_programs(
         serialize_program(program, include_unpublished_rules=user.role == "admin")
         for program in db.scalars(statement.order_by(Program.institution, Program.title))
     ]
+
+
+@app.get("/api/public/programs")
+def list_public_programs(db: Db) -> dict[str, Any]:
+    statement = (
+        select(Program)
+        .options(
+            selectinload(Program.subject_entities),
+            selectinload(Program.specialty_entities),
+            selectinload(Program.tuition_records),
+            selectinload(Program.admission_requirements),
+        )
+        .where(
+            Program.status == "published",
+            Program.is_active.is_(True),
+            Program.is_sample.is_(False),
+            or_(Program.valid_until.is_(None), Program.valid_until >= utc_now()),
+        )
+        .order_by(Program.institution, Program.title)
+    )
+    return api_success(
+        [serialize_program(program) for program in db.scalars(statement)]
+    )
+
+
+@app.get("/api/news")
+def list_public_news() -> dict[str, Any]:
+    return api_success([])
+
+
+@app.get("/api/partners")
+def list_public_partners() -> dict[str, Any]:
+    return api_success(
+        [
+            {"name": name, "url": None}
+            for name in (
+                "Westcliff University",
+                "Université Laval",
+                "Universidade do Minho",
+                "Rennes School of Business",
+                "MBS",
+                "ESC",
+                "EUM",
+            )
+        ]
+    )
+
+
+@app.post("/api/admissions", status_code=status.HTTP_201_CREATED)
+def create_public_admission(payload: PublicAdmissionInput, db: Db) -> dict[str, Any]:
+    submission = PublicSubmission(
+        kind="admission",
+        name=payload.name,
+        email=str(payload.email).casefold(),
+        phone=payload.phone,
+        institution=payload.institution,
+        program=payload.program,
+        consent_at=utc_now(),
+    )
+    db.add(submission)
+    db.commit()
+    return api_success({"received": True})
+
+
+@app.post("/api/contact", status_code=status.HTTP_201_CREATED)
+def create_public_contact(payload: PublicContactInput, db: Db) -> dict[str, Any]:
+    submission = PublicSubmission(
+        kind="contact",
+        name=payload.name,
+        email=str(payload.email).casefold(),
+        message=payload.message,
+        consent_at=utc_now(),
+    )
+    db.add(submission)
+    db.commit()
+    return api_success({"received": True})
+
+
+@app.post("/api/newsletter", status_code=status.HTTP_201_CREATED)
+def subscribe_to_newsletter(payload: NewsletterInput, db: Db) -> dict[str, Any]:
+    email = str(payload.email).casefold()
+    existing = db.scalar(
+        select(PublicSubmission).where(
+            PublicSubmission.kind == "newsletter",
+            PublicSubmission.email == email,
+        )
+    )
+    if existing is None:
+        db.add(
+            PublicSubmission(
+                kind="newsletter",
+                email=email,
+                consent_at=utc_now(),
+            )
+        )
+        db.commit()
+    return api_success({"received": True})
+
+
+@app.get("/api/public-submissions")
+def list_public_submissions(
+    db: Db,
+    admin: Annotated[User, Depends(require_roles("admin"))],
+    kind: Literal["admission", "contact", "newsletter"] | None = None,
+    limit: int = Query(default=100, ge=1, le=200),
+) -> dict[str, Any]:
+    del admin
+    statement = select(PublicSubmission)
+    if kind is not None:
+        statement = statement.where(PublicSubmission.kind == kind)
+    submissions = db.scalars(
+        statement.order_by(PublicSubmission.created_at.desc()).limit(limit)
+    )
+    return api_success([serialize_public_submission(item) for item in submissions])
+
+
+@app.delete("/api/public-submissions/{submission_id}")
+def delete_public_submission(
+    submission_id: int,
+    db: Db,
+    admin: Annotated[User, Depends(require_roles("admin"))],
+) -> dict[str, Any]:
+    del admin
+    submission = db.get(PublicSubmission, submission_id)
+    if submission is None:
+        raise HTTPException(status_code=404, detail="Public submission not found.")
+    db.delete(submission)
+    db.commit()
+    return api_success({"deleted": True})
 
 
 @app.post("/api/programs", status_code=status.HTTP_201_CREATED)
@@ -1818,6 +2014,34 @@ def make_quiz_questions(program: Program, profile: CandidateProfile) -> list[dic
     return questions
 
 
+def _validate_quiz_answer(question: dict[str, Any], answer: Any) -> None:
+    question_type = question.get("type")
+    options = question.get("options", [])
+    if question_type == "multi":
+        if (
+            not isinstance(answer, list)
+            or any(not isinstance(value, str) or value not in options for value in answer)
+            or len(answer) != len(set(answer))
+        ):
+            raise HTTPException(
+                status_code=422,
+                detail="Choose one or more valid options for this question.",
+            )
+    elif question_type == "single":
+        if not isinstance(answer, str) or answer not in options:
+            raise HTTPException(
+                status_code=422, detail="Choose a valid option for this question."
+            )
+    elif question_type == "text":
+        if not isinstance(answer, str) or len(answer) > 2000:
+            raise HTTPException(
+                status_code=422,
+                detail="Text answers must be 2,000 characters or fewer.",
+            )
+    else:
+        raise HTTPException(status_code=500, detail="The question format is invalid.")
+
+
 @app.post("/api/quizzes", status_code=status.HTTP_201_CREATED)
 def create_quiz(
     program_id: int, db: Db, user: Annotated[User, Depends(current_user)]
@@ -1845,6 +2069,84 @@ def create_quiz(
     }
 
 
+@app.post("/api/quizzes/{quiz_id}/responses")
+def record_quiz_response(
+    quiz_id: int,
+    payload: QuizAnswerInput,
+    db: Db,
+    user: Annotated[User, Depends(current_user)],
+) -> dict[str, Any]:
+    quiz = db.get(Quiz, quiz_id)
+    if quiz is None or quiz.user_id != user.id or user.role != "candidate":
+        raise HTTPException(status_code=404, detail="Questionnaire not found.")
+    if quiz.submitted_at is not None:
+        raise HTTPException(status_code=409, detail="This questionnaire has already been submitted.")
+
+    questions = list(quiz.questions)
+    current_question = next(
+        (question for question in questions if question["id"] == payload.question_id),
+        None,
+    )
+    if current_question is None:
+        raise HTTPException(status_code=422, detail="Unknown question.")
+    next_unanswered = next(
+        (question for question in questions if question["id"] not in quiz.answers),
+        None,
+    )
+    if next_unanswered is None or next_unanswered["id"] != payload.question_id:
+        raise HTTPException(
+            status_code=409, detail="Answer the current interview question first."
+        )
+    _validate_quiz_answer(current_question, payload.answer)
+
+    answers = dict(quiz.answers)
+    answers[payload.question_id] = payload.answer
+    follow_up: dict[str, Any] | None = None
+    if payload.question_id == "experience":
+        if payload.answer == "New to them":
+            follow_up = {
+                "id": "experience_support",
+                "category": "support_needs",
+                "type": "text",
+                "question": "What would help you feel comfortable exploring these topics for the first time?",
+            }
+        elif payload.answer == "A little experience":
+            follow_up = {
+                "id": "experience_practice",
+                "category": "learning_preferences",
+                "type": "text",
+                "question": "What kind of support or practice would help you build on this experience?",
+            }
+        elif payload.answer == "I would like to discuss this":
+            follow_up = {
+                "id": "experience_discussion",
+                "category": "support_needs",
+                "type": "text",
+                "question": "What would you like to discuss about your previous experience?",
+            }
+    if follow_up is not None and not any(
+        question["id"] == follow_up["id"] for question in questions
+    ):
+        question_index = next(
+            index
+            for index, question in enumerate(questions)
+            if question["id"] == payload.question_id
+        )
+        questions.insert(question_index + 1, follow_up)
+        quiz.questions = questions
+    quiz.answers = answers
+    next_question = next(
+        (question for question in questions if question["id"] not in answers),
+        None,
+    )
+    db.commit()
+    return {
+        "questions": questions,
+        "next_question": next_question,
+        "complete": next_question is None,
+    }
+
+
 @app.post("/api/quizzes/{quiz_id}/submit")
 def submit_quiz(
     quiz_id: int,
@@ -1860,6 +2162,11 @@ def submit_quiz(
     valid_ids = {question["id"] for question in quiz.questions}
     if set(payload.answers) - valid_ids:
         raise HTTPException(status_code=422, detail="Answers contain an unknown question.")
+    if payload.answers != quiz.answers:
+        raise HTTPException(
+            status_code=409,
+            detail="Complete the interview prompts before sharing your responses.",
+        )
     quiz.answers = payload.answers
     answered = sum(
         1 for value in payload.answers.values() if value is not None and str(value).strip()
@@ -1900,6 +2207,8 @@ def list_quizzes(db: Db, user: Annotated[User, Depends(current_user)]) -> list[d
         statement = statement.join(Program).where(Program.institution == "ISB")
     elif user.role not in STAFF_ROLES:
         raise HTTPException(status_code=403, detail="You do not have permission to view questionnaires.")
+    if user.role in STAFF_ROLES:
+        statement = statement.where(Quiz.submitted_at.is_not(None))
     return [
         {
             "id": quiz.id,
@@ -1942,6 +2251,15 @@ def propose_appointment(
     if any(
         _appointment_time_overlaps(existing, starts_at, ends_at)
         for existing in possible_overlaps
+    ) or any(
+        _appointment_slot_time_overlaps(slot, starts_at, ends_at)
+        for slot in db.scalars(
+            select(AppointmentSlot).where(
+                AppointmentSlot.status == "published",
+                AppointmentSlot.starts_at >= starts_at - timedelta(minutes=120),
+                AppointmentSlot.starts_at < ends_at,
+            )
+        )
     ):
         raise HTTPException(status_code=409, detail="This time is already reserved.")
     appointment = Appointment(
@@ -1974,7 +2292,12 @@ def propose_appointment(
 def _lock_appointment_schedule(db: Session) -> None:
     dialect = db.get_bind().dialect.name
     if dialect == "postgresql":
-        db.execute(text("LOCK TABLE appointments IN SHARE ROW EXCLUSIVE MODE"))
+        db.execute(
+            text(
+                "LOCK TABLE appointments, appointment_slots "
+                "IN SHARE ROW EXCLUSIVE MODE"
+            )
+        )
     elif dialect == "sqlite":
         db.commit()
         db.execute(text("BEGIN IMMEDIATE"))
@@ -1990,6 +2313,175 @@ def _appointment_time_overlaps(
         existing_start = existing_start.replace(tzinfo=timezone.utc)
     existing_end = existing_start + timedelta(minutes=appointment.duration_minutes)
     return existing_start < ends_at and existing_end > starts_at
+
+
+def _appointment_slot_time_overlaps(
+    slot: AppointmentSlot, starts_at: datetime, ends_at: datetime
+) -> bool:
+    slot_start = slot.starts_at
+    if slot_start.tzinfo is None:
+        slot_start = slot_start.replace(tzinfo=timezone.utc)
+    slot_end = slot_start + timedelta(minutes=slot.duration_minutes)
+    return slot_start < ends_at and slot_end > starts_at
+
+
+@app.post("/api/appointment-slots", status_code=status.HTTP_201_CREATED)
+def publish_appointment_slot(
+    payload: AppointmentSlotInput,
+    db: Db,
+    coordinator: Annotated[User, Depends(require_roles("interviewer", "admin"))],
+) -> dict[str, Any]:
+    starts_at = payload.starts_at
+    if starts_at.tzinfo is None:
+        raise HTTPException(status_code=422, detail="Appointment time must include a timezone.")
+    starts_at = starts_at.astimezone(timezone.utc)
+    if starts_at <= utc_now():
+        raise HTTPException(status_code=422, detail="Choose a future appointment time.")
+
+    _lock_appointment_schedule(db)
+    ends_at = starts_at + timedelta(minutes=payload.duration_minutes)
+    appointments = db.scalars(
+        select(Appointment).where(
+            Appointment.starts_at >= starts_at - timedelta(minutes=120),
+            Appointment.starts_at < ends_at,
+            Appointment.status.in_(["proposed", "confirmed"]),
+        )
+    )
+    open_slots = db.scalars(
+        select(AppointmentSlot).where(
+            AppointmentSlot.status == "published",
+            AppointmentSlot.starts_at >= starts_at - timedelta(minutes=120),
+            AppointmentSlot.starts_at < ends_at,
+        )
+    )
+    if any(
+        _appointment_time_overlaps(item, starts_at, ends_at) for item in appointments
+    ) or any(
+        _appointment_slot_time_overlaps(item, starts_at, ends_at)
+        for item in open_slots
+    ):
+        raise HTTPException(status_code=409, detail="This time is already reserved.")
+
+    slot = AppointmentSlot(
+        starts_at=starts_at,
+        duration_minutes=payload.duration_minutes,
+        mode=payload.mode,
+        location=payload.location.strip(),
+        status="published",
+        created_by=coordinator.id,
+    )
+    db.add(slot)
+    db.commit()
+    db.refresh(slot)
+    return serialize_appointment_slot(slot)
+
+
+@app.get("/api/appointment-slots")
+def list_appointment_slots(
+    db: Db, user: Annotated[User, Depends(current_user)]
+) -> list[dict[str, Any]]:
+    statement = select(AppointmentSlot)
+    if user.role == "candidate":
+        statement = statement.where(
+            AppointmentSlot.status == "published",
+            AppointmentSlot.starts_at > utc_now(),
+        )
+    elif user.role not in STAFF_ROLES:
+        raise HTTPException(status_code=403, detail="You do not have permission to view appointment slots.")
+    return [
+        serialize_appointment_slot(slot)
+        for slot in db.scalars(
+            statement.order_by(AppointmentSlot.starts_at).limit(500)
+        )
+    ]
+
+
+@app.post("/api/appointment-slots/{slot_id}/book", status_code=status.HTTP_201_CREATED)
+def book_appointment_slot(
+    slot_id: int,
+    db: Db,
+    candidate: Annotated[User, Depends(require_roles("candidate"))],
+) -> dict[str, Any]:
+    _lock_appointment_schedule(db)
+    slot = db.get(AppointmentSlot, slot_id)
+    if slot is None:
+        raise HTTPException(status_code=404, detail="Appointment slot not found.")
+    if slot.status == "booked" and slot.appointment_id is not None:
+        existing = db.get(Appointment, slot.appointment_id)
+        if existing is not None and existing.user_id == candidate.id:
+            return {"appointment": serialize_appointment(existing), "slot": serialize_appointment_slot(slot)}
+        raise HTTPException(status_code=409, detail="This appointment slot has already been booked.")
+    if slot.status != "published":
+        raise HTTPException(status_code=409, detail="This appointment slot is no longer available.")
+    starts_at = slot.starts_at
+    if starts_at.tzinfo is None:
+        starts_at = starts_at.replace(tzinfo=timezone.utc)
+    if starts_at <= utc_now():
+        raise HTTPException(status_code=409, detail="This appointment slot has already passed.")
+
+    ends_at = starts_at + timedelta(minutes=slot.duration_minutes)
+    conflicts = db.scalars(
+        select(Appointment).where(
+            Appointment.starts_at >= starts_at - timedelta(minutes=120),
+            Appointment.starts_at < ends_at,
+            Appointment.status.in_(["proposed", "confirmed"]),
+        )
+    )
+    if any(
+        _appointment_time_overlaps(item, starts_at, ends_at) for item in conflicts
+    ):
+        raise HTTPException(status_code=409, detail="This time is already reserved.")
+
+    appointment = Appointment(
+        user_id=candidate.id,
+        starts_at=starts_at,
+        duration_minutes=slot.duration_minutes,
+        mode=slot.mode,
+        location=slot.location,
+        status="confirmed",
+        notes="",
+        created_by=slot.created_by,
+    )
+    db.add(appointment)
+    db.flush()
+    slot.status = "booked"
+    slot.appointment_id = appointment.id
+    notification = notification_for(
+        db,
+        candidate,
+        "Interview appointment booked",
+        f"Your interview is booked for {starts_at.isoformat()}.",
+    )
+    db.commit()
+    db.refresh(appointment)
+    db.refresh(slot)
+    db.refresh(notification)
+    return {
+        "appointment": serialize_appointment(appointment),
+        "slot": serialize_appointment_slot(slot),
+        "notification": {
+            "delivery_status": notification.delivery_status,
+            "message": notification.error,
+        },
+    }
+
+
+@app.delete("/api/appointment-slots/{slot_id}")
+def cancel_appointment_slot(
+    slot_id: int,
+    db: Db,
+    coordinator: Annotated[User, Depends(require_roles("interviewer", "admin"))],
+) -> dict[str, Any]:
+    del coordinator
+    _lock_appointment_schedule(db)
+    slot = db.get(AppointmentSlot, slot_id)
+    if slot is None:
+        raise HTTPException(status_code=404, detail="Appointment slot not found.")
+    if slot.status != "published":
+        raise HTTPException(status_code=409, detail="Only an unbooked slot can be withdrawn.")
+    slot.status = "cancelled"
+    db.commit()
+    return {"cancelled": slot_id}
 
 
 @app.get("/api/appointments")
@@ -2305,12 +2797,118 @@ def create_staff_user(
     return public_user(user)
 
 
+def _document_audit_snapshot(document: KnowledgeDocument) -> dict[str, Any]:
+    return {
+        "title": document.title,
+        "institution": document.institution,
+        "source_url": document.source_url,
+        "is_sample": document.is_sample,
+        "category": document.category,
+        "program_id": document.program_id,
+        "version": document.version,
+        "status": document.status,
+        "valid_until": document.valid_until.isoformat() if document.valid_until else None,
+        "content_sha256": hashlib.sha256(document.content.encode("utf-8")).hexdigest(),
+    }
+
+
+def _record_document_audit(
+    db: Session,
+    document: KnowledgeDocument,
+    actor_id: int | None,
+    action: str,
+    before: dict[str, Any] | None = None,
+) -> DocumentAuditLog:
+    after = _document_audit_snapshot(document)
+    previous = before or {}
+    changes = {
+        field: {"old": previous.get(field), "new": value}
+        for field, value in after.items()
+        if previous.get(field) != value
+    }
+    audit = DocumentAuditLog(
+        document_id=document.id,
+        object_title=document.title,
+        actor_id=actor_id,
+        action=action,
+        changes=changes,
+    )
+    db.add(audit)
+    return audit
+
+
+def _enqueue_document_sync(
+    db: Session,
+    document: KnowledgeDocument,
+    action: str,
+    requested_status: str | None = None,
+) -> DocumentSyncJob:
+    job = DocumentSyncJob(
+        document_id=document.id,
+        object_title=document.title,
+        action=f"{action}:{requested_status}" if requested_status else action,
+        status="pending",
+        updated_at=utc_now(),
+    )
+    db.add(job)
+    db.flush()
+    return job
+
+
+def _serialize_document_job(job: DocumentSyncJob) -> dict[str, Any]:
+    action, _, requested_status = job.action.partition(":")
+    return {
+        "id": job.id,
+        "document_id": job.document_id,
+        "object_title": job.object_title,
+        "action": action,
+        "target_status": requested_status or None,
+        "status": job.status,
+        "attempts": job.attempts,
+        "chunks": job.chunks,
+        "error": job.error,
+        "created_at": job.created_at,
+        "updated_at": job.updated_at,
+    }
+
+
 @app.get("/api/admin/documents")
 def admin_documents(
     db: Db, admin: Annotated[User, Depends(require_roles("admin"))]
 ) -> list[dict[str, Any]]:
     del admin
-    documents = db.scalars(select(KnowledgeDocument).order_by(KnowledgeDocument.updated_at.desc()))
+    documents = list(
+        db.scalars(select(KnowledgeDocument).order_by(KnowledgeDocument.updated_at.desc()))
+    )
+    files = (
+        db.execute(
+            select(
+                KnowledgeDocumentFile.document_id,
+                KnowledgeDocumentFile.version,
+                KnowledgeDocumentFile.original_filename,
+                KnowledgeDocumentFile.content_type,
+                KnowledgeDocumentFile.file_size,
+                KnowledgeDocumentFile.sha256,
+            )
+            .where(
+                KnowledgeDocumentFile.document_id.in_(
+                    [document.id for document in documents]
+                )
+            )
+            .order_by(KnowledgeDocumentFile.version.desc())
+        )
+        if documents
+        else []
+    )
+    latest_files = {
+        (file.document_id, file.version): {
+            "filename": file.original_filename,
+            "content_type": file.content_type,
+            "size": file.file_size,
+            "sha256": file.sha256,
+        }
+        for file in files
+    }
     return [
         {
             "id": document.id,
@@ -2327,6 +2925,7 @@ def admin_documents(
             "valid_until": document.valid_until,
             "chunks": len(document.chunks),
             "versions": len(document.versions),
+            "file": latest_files.get((document.id, document.version)),
             "updated_at": document.updated_at,
         }
         for document in documents
@@ -2337,23 +2936,18 @@ def admin_documents(
 async def reindex_knowledge_documents(
     db: Db, admin: Annotated[User, Depends(require_roles("admin"))]
 ) -> dict[str, Any]:
-    try:
-        result = await reindex_documents(db)
-    except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as error:
-        logger.exception("Could not reindex knowledge documents.")
-        raise HTTPException(status_code=502, detail=f"Could not reindex documents: {error}") from error
+    documents = list(db.scalars(select(KnowledgeDocument)))
+    jobs = [_enqueue_document_sync(db, document, "reindex") for document in documents]
+    db.commit()
     logger.info(
-        "Administrator %s reindexed %s documents into %s chunks.",
+        "Administrator %s queued reindexing for %s documents.",
         admin.id,
-        result["documents"],
-        result["chunks"],
+        len(documents),
     )
     return {
-        **result,
-        "note": (
-            "Chunks were rebuilt with the currently configured embedding model. "
-            "Re-index after changing EMBEDDING_MODEL or EMBEDDING_DIMENSIONS."
-        ),
+        "documents": len(documents),
+        "jobs_queued": len(jobs),
+        "note": "Reindexing runs in the background; inspect document sync jobs for progress.",
     }
 
 
@@ -2366,6 +2960,19 @@ def delete_knowledge_document(
     document = db.get(KnowledgeDocument, document_id)
     if document is None:
         raise HTTPException(status_code=404, detail="Knowledge document not found.")
+    if db.scalar(
+        select(DocumentSyncJob.id).where(
+            DocumentSyncJob.document_id == document_id,
+            DocumentSyncJob.status.in_(["pending", "running"]),
+        )
+    ):
+        raise HTTPException(
+            status_code=409,
+            detail="Wait for document indexing to finish before deleting this source.",
+        )
+    _record_document_audit(
+        db, document, admin.id, "delete", _document_audit_snapshot(document)
+    )
     db.add(
         DocumentSyncJob(
             document_id=None,
@@ -2388,26 +2995,17 @@ async def add_knowledge_document(
     db: Db,
     admin: Annotated[User, Depends(require_roles("admin"))],
 ) -> dict[str, Any]:
-    try:
-        vector = await embed(f"{payload.title}\n{payload.content}")
-    except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as error:
-        logger.exception("Could not embed knowledge document.")
-        raise HTTPException(status_code=502, detail=f"Could not index document: {error}") from error
     data = payload.model_dump()
-    data["published_at"] = utc_now() if payload.status == "published" else None
+    requested_status = data["status"]
+    data["status"] = "draft"
+    data["published_at"] = None
     document = KnowledgeDocument(
         **data,
-        embedding=vector,
+        embedding=local_embedding(f"{payload.title}\n{payload.content}"),
         updated_at=utc_now(),
     )
     db.add(document)
     db.flush()
-    try:
-        chunk_count = await ensure_document_chunks(db, document)
-    except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as error:
-        logger.exception("Could not chunk knowledge document.")
-        db.rollback()
-        raise HTTPException(status_code=502, detail=f"Could not index document: {error}") from error
     db.add(
         DocumentVersion(
             document_id=document.id,
@@ -2418,19 +3016,17 @@ async def add_knowledge_document(
             created_by=admin.id,
         )
     )
-    db.add(
-        DocumentSyncJob(
-            document_id=document.id,
-            object_title=document.title,
-            action="create",
-            status="done",
-            chunks=chunk_count,
-            updated_at=utc_now(),
-        )
+    job = _enqueue_document_sync(
+        db, document, "create", requested_status=requested_status
     )
+    _record_document_audit(db, document, admin.id, "create")
     db.commit()
     db.refresh(document)
-    logger.info("Administrator %s indexed knowledge document %s.", admin.id, document.id)
+    logger.info(
+        "Administrator %s queued indexing for knowledge document %s.",
+        admin.id,
+        document.id,
+    )
     return {
         "id": document.id,
         "title": document.title,
@@ -2442,22 +3038,150 @@ async def add_knowledge_document(
         "status": document.status,
         "published_at": document.published_at,
         "valid_until": document.valid_until,
-        "chunks": chunk_count,
+        "chunks": 0,
+        "job": _serialize_document_job(job),
     }
 
 
-def _serialize_document_job(job: DocumentSyncJob) -> dict[str, Any]:
+@app.post("/api/admin/documents/upload", status_code=status.HTTP_201_CREATED)
+async def upload_knowledge_document(
+    db: Db,
+    admin: Annotated[User, Depends(require_roles("admin"))],
+    file: UploadFile = File(...),
+    document_id: int | None = Form(None),
+    title: str = Form(..., min_length=2, max_length=240),
+    institution: Literal["IIT", "ISB"] = Form("IIT"),
+    category: str = Form("", max_length=80),
+    program_id: int | None = Form(None),
+    document_status: Literal["draft", "published", "archived"] = Form("draft", alias="status"),
+    source_url: str | None = Form(None, max_length=1000),
+    is_sample: bool = Form(False),
+    valid_until: datetime | None = Form(None),
+) -> dict[str, Any]:
+    filename = (file.filename or "").replace("\\", "/").rsplit("/", 1)[-1].strip()
+    if not filename or len(filename) > 255:
+        raise HTTPException(status_code=422, detail="Choose a valid document filename.")
+    if len(title.strip()) < 2:
+        raise HTTPException(status_code=422, detail="The document title must contain at least 2 characters.")
+    try:
+        file_content = await file.read(MAX_DOCUMENT_FILE_BYTES + 1)
+    finally:
+        await file.close()
+    if len(file_content) > MAX_DOCUMENT_FILE_BYTES:
+        raise HTTPException(status_code=413, detail="Documents may not exceed 10 MiB.")
+    try:
+        extracted_text, content_type = extract_document_text(filename, file_content)
+    except DocumentExtractionError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    if len(extracted_text) > 30000:
+        raise HTTPException(
+            status_code=413,
+            detail="Extracted text exceeds the 30,000-character indexing limit.",
+        )
+
+    document = db.get(KnowledgeDocument, document_id) if document_id else None
+    before = _document_audit_snapshot(document) if document is not None else None
+    previous_file_sha256 = (
+        db.scalar(
+            select(KnowledgeDocumentFile.sha256).where(
+                KnowledgeDocumentFile.document_id == document.id,
+                KnowledgeDocumentFile.version == document.version,
+            )
+        )
+        if document is not None
+        else None
+    )
+    if document_id and document is None:
+        raise HTTPException(status_code=404, detail="Knowledge document not found.")
+    if document is not None:
+        if db.scalar(
+            select(DocumentSyncJob.id).where(
+                DocumentSyncJob.document_id == document.id,
+                DocumentSyncJob.status.in_(["pending", "running"]),
+            )
+        ):
+            raise HTTPException(
+                status_code=409,
+                detail="Wait for document indexing to finish before replacing this file.",
+            )
+        document.version += 1
+        document.title = title.strip()
+        document.institution = institution
+        document.content = extracted_text
+        document.source_url = source_url
+        document.is_sample = is_sample
+        document.category = category.strip()
+        document.program_id = program_id
+        document.status = "draft"
+        document.published_at = None
+        document.valid_until = valid_until
+        document.embedding = local_embedding(f"{title}\n{extracted_text}")
+        document.updated_at = utc_now()
+        for chunk in list(document.chunks):
+            db.delete(chunk)
+        operation = "update"
+    else:
+        document = KnowledgeDocument(
+            title=title.strip(),
+            institution=institution,
+            content=extracted_text,
+            source_url=source_url,
+            is_sample=is_sample,
+            category=category.strip(),
+            program_id=program_id,
+            version=1,
+            status="draft",
+            published_at=None,
+            valid_until=valid_until,
+            embedding=local_embedding(f"{title}\n{extracted_text}"),
+            updated_at=utc_now(),
+        )
+        db.add(document)
+        db.flush()
+        operation = "upload"
+    digest = hashlib.sha256(file_content).hexdigest()
+    db.add(
+        KnowledgeDocumentFile(
+            document_id=document.id,
+            version=document.version,
+            original_filename=filename,
+            content_type=content_type,
+            file_size=len(file_content),
+            sha256=digest,
+            content=file_content,
+            uploaded_by=admin.id,
+        )
+    )
+    db.add(
+        DocumentVersion(
+            document_id=document.id,
+            version=document.version,
+            title=document.title,
+            content=document.content,
+            source_url=document.source_url,
+            created_by=admin.id,
+        )
+    )
+    job = _enqueue_document_sync(
+        db, document, operation, requested_status=document_status
+    )
+    audit = _record_document_audit(db, document, admin.id, operation, before)
+    audit.changes["file"] = {
+        "old": previous_file_sha256,
+        "new": {"filename": filename, "sha256": digest},
+    }
+    db.commit()
+    db.refresh(document)
     return {
-        "id": job.id,
-        "document_id": job.document_id,
-        "object_title": job.object_title,
-        "action": job.action,
-        "status": job.status,
-        "attempts": job.attempts,
-        "chunks": job.chunks,
-        "error": job.error,
-        "created_at": job.created_at,
-        "updated_at": job.updated_at,
+        "id": document.id,
+        "title": document.title,
+        "institution": document.institution,
+        "filename": filename,
+        "file_size": len(file_content),
+        "sha256": digest,
+        "version": document.version,
+        "status": document.status,
+        "job": _serialize_document_job(job),
     }
 
 
@@ -2471,25 +3195,28 @@ async def update_knowledge_document(
     document = db.get(KnowledgeDocument, document_id)
     if document is None:
         raise HTTPException(status_code=404, detail="Knowledge document not found.")
-    try:
-        vector = await embed(f"{payload.title}\n{payload.content}")
-    except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as error:
-        logger.exception("Could not embed knowledge document.")
-        raise HTTPException(status_code=502, detail=f"Could not index document: {error}") from error
-    was_published = document.published_at is not None
-    for key, value in payload.model_dump().items():
+    if db.scalar(
+        select(DocumentSyncJob.id).where(
+            DocumentSyncJob.document_id == document_id,
+            DocumentSyncJob.status.in_(["pending", "running"]),
+        )
+    ):
+        raise HTTPException(
+            status_code=409,
+            detail="Wait for document indexing to finish before editing this source.",
+        )
+    before = _document_audit_snapshot(document)
+    data = payload.model_dump()
+    requested_status = data.pop("status")
+    for key, value in data.items():
         setattr(document, key, value)
     document.version = (document.version or 1) + 1
-    document.embedding = vector
+    document.embedding = local_embedding(f"{payload.title}\n{payload.content}")
+    document.status = "draft" if requested_status == "published" else requested_status
+    document.published_at = None
     document.updated_at = utc_now()
-    if payload.status == "published" and not was_published:
-        document.published_at = utc_now()
-    try:
-        chunk_count = await ensure_document_chunks(db, document)
-    except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as error:
-        logger.exception("Could not chunk knowledge document.")
-        db.rollback()
-        raise HTTPException(status_code=502, detail=f"Could not index document: {error}") from error
+    for chunk in list(document.chunks):
+        db.delete(chunk)
     db.add(
         DocumentVersion(
             document_id=document.id,
@@ -2500,20 +3227,14 @@ async def update_knowledge_document(
             created_by=admin.id,
         )
     )
-    db.add(
-        DocumentSyncJob(
-            document_id=document.id,
-            object_title=document.title,
-            action="update",
-            status="done",
-            chunks=chunk_count,
-            updated_at=utc_now(),
-        )
+    job = _enqueue_document_sync(
+        db, document, "update", requested_status=requested_status
     )
+    _record_document_audit(db, document, admin.id, "update", before)
     db.commit()
     db.refresh(document)
     logger.info(
-        "Administrator %s updated knowledge document %s to version %s.",
+        "Administrator %s queued update of knowledge document %s to version %s.",
         admin.id,
         document.id,
         document.version,
@@ -2523,7 +3244,8 @@ async def update_knowledge_document(
         "title": document.title,
         "version": document.version,
         "status": document.status,
-        "chunks": chunk_count,
+        "chunks": 0,
+        "job": _serialize_document_job(job),
     }
 
 
@@ -2533,14 +3255,30 @@ def publish_knowledge_document(
     db: Db,
     admin: Annotated[User, Depends(require_roles("admin"))],
 ) -> dict[str, Any]:
-    del admin
     document = db.get(KnowledgeDocument, document_id)
     if document is None:
         raise HTTPException(status_code=404, detail="Knowledge document not found.")
+    if db.scalar(
+        select(DocumentSyncJob.id).where(
+            DocumentSyncJob.document_id == document_id,
+            DocumentSyncJob.status.in_(["pending", "running", "failed"]),
+        )
+    ):
+        raise HTTPException(
+            status_code=409,
+            detail="The document must finish indexing successfully before it can be published.",
+        )
+    if not document.chunks:
+        raise HTTPException(
+            status_code=409,
+            detail="The document has no indexed text and cannot be published.",
+        )
+    before = _document_audit_snapshot(document)
     document.status = "published"
     if document.published_at is None:
         document.published_at = utc_now()
     document.updated_at = utc_now()
+    _record_document_audit(db, document, admin.id, "publish", before)
     db.add(
         DocumentSyncJob(
             document_id=document.id,
@@ -2561,6 +3299,100 @@ def publish_knowledge_document(
     }
 
 
+@app.post("/api/admin/documents/{document_id}/archive")
+def archive_knowledge_document(
+    document_id: int,
+    db: Db,
+    admin: Annotated[User, Depends(require_roles("admin"))],
+) -> dict[str, Any]:
+    document = db.get(KnowledgeDocument, document_id)
+    if document is None:
+        raise HTTPException(status_code=404, detail="Knowledge document not found.")
+    if db.scalar(
+        select(DocumentSyncJob.id).where(
+            DocumentSyncJob.document_id == document_id,
+            DocumentSyncJob.status.in_(["pending", "running"]),
+        )
+    ):
+        raise HTTPException(
+            status_code=409,
+            detail="Wait for document indexing to finish before archiving this source.",
+        )
+    before = _document_audit_snapshot(document)
+    failed_jobs = db.scalars(
+        select(DocumentSyncJob).where(
+            DocumentSyncJob.document_id == document_id,
+            DocumentSyncJob.status == "failed",
+        )
+    )
+    for job in failed_jobs:
+        job.action = job.action.partition(":")[0]
+    document.status = "archived"
+    document.updated_at = utc_now()
+    _record_document_audit(db, document, admin.id, "archive", before)
+    db.commit()
+    return {"id": document.id, "status": document.status}
+
+
+@app.get("/api/admin/documents/{document_id}/file")
+def download_knowledge_document_file(
+    document_id: int,
+    db: Db,
+    admin: Annotated[User, Depends(require_roles("admin"))],
+) -> Response:
+    del admin
+    document = db.get(KnowledgeDocument, document_id)
+    if document is None:
+        raise HTTPException(status_code=404, detail="Knowledge document not found.")
+    stored_file = db.scalar(
+        select(KnowledgeDocumentFile).where(
+            KnowledgeDocumentFile.document_id == document.id,
+            KnowledgeDocumentFile.version == document.version,
+        )
+    )
+    if stored_file is None:
+        raise HTTPException(status_code=404, detail="No original file exists for this version.")
+    from urllib.parse import quote
+
+    return Response(
+        content=stored_file.content,
+        media_type=stored_file.content_type,
+        headers={
+            "Content-Disposition": (
+                f"attachment; filename*=UTF-8''{quote(stored_file.original_filename, safe='')}"
+            )
+        },
+    )
+
+
+@app.get("/api/admin/documents/audit")
+def list_document_audit_log(
+    db: Db,
+    admin: Annotated[User, Depends(require_roles("admin"))],
+    document_id: int | None = Query(default=None, gt=0),
+) -> list[dict[str, Any]]:
+    del admin
+    statement = select(DocumentAuditLog)
+    if document_id is not None:
+        statement = statement.where(DocumentAuditLog.document_id == document_id)
+    events = db.scalars(
+        statement.order_by(DocumentAuditLog.created_at.desc(), DocumentAuditLog.id.desc())
+        .limit(200)
+    )
+    return [
+        {
+            "id": event.id,
+            "document_id": event.document_id,
+            "object_title": event.object_title,
+            "actor_id": event.actor_id,
+            "action": event.action,
+            "changes": event.changes,
+            "created_at": event.created_at,
+        }
+        for event in events
+    ]
+
+
 @app.get("/api/admin/documents/jobs")
 def list_document_sync_jobs(
     db: Db,
@@ -2574,7 +3406,7 @@ def list_document_sync_jobs(
 
 
 @app.post("/api/admin/documents/jobs/{job_id}/retry")
-async def retry_document_sync_job(
+def retry_document_sync_job(
     job_id: int,
     db: Db,
     admin: Annotated[User, Depends(require_roles("admin"))],
@@ -2586,49 +3418,18 @@ async def retry_document_sync_job(
         raise HTTPException(
             status_code=409, detail="Only failed document sync jobs can be retried."
         )
-    job.attempts = (job.attempts or 0) + 1
-    job.status = "running"
+    job.attempts = 0
+    job.status = "pending"
+    job.error = ""
     job.updated_at = utc_now()
     db.commit()
-    try:
-        document = db.get(KnowledgeDocument, job.document_id) if job.document_id else None
-        if document is None:
-            raise ValueError("The source document no longer exists.")
-        document.embedding = await embed(f"{document.title}\n{document.content}")
-        chunk_count = await ensure_document_chunks(db, document)
-        document.updated_at = utc_now()
-        job.status = "done"
-        job.chunks = chunk_count
-        job.error = ""
-    except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as error:
-        logger.exception("Could not retry document sync job %s.", job_id)
-        db.rollback()
-        job = db.get(DocumentSyncJob, job_id)
-        if job is not None:
-            job.status = "failed"
-            job.error = str(error)
-            job.updated_at = utc_now()
-    db.commit()
-    if job is not None:
-        db.refresh(job)
+    db.refresh(job)
     logger.info(
         "Administrator %s retried document sync job %s (%s).",
         admin.id,
         job_id,
-        job.status if job is not None else "missing",
+        job.status,
     )
-    if job is None:
-        raise HTTPException(status_code=500, detail="The sync job disappeared during retry.")
-    if job.status == "failed":
-        raise HTTPException(
-            status_code=502,
-            detail=jsonable_encoder(
-                {
-                    "message": "Document sync retry failed.",
-                    "job": _serialize_document_job(job),
-                }
-            ),
-        )
     return _serialize_document_job(job)
 
 
@@ -2660,7 +3461,7 @@ async def run_model_evaluation(
         **smoke_test,
         "provider_comparison": comparisons,
         "provider_note": (
-            "Provider calls run three fixed test prompts per model and may incur API charges."
+            "Provider calls run six language-diverse test prompts per model and may incur API charges."
             if comparisons
             else "No provider comparison ran. Configure OPENAI_API_KEY and EVALUATION_MODELS."
         ),

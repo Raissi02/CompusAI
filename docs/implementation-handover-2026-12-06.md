@@ -1,6 +1,6 @@
 # SmartCampus AI — Implementation Handover
 
-**Snapshot date:** 2026-12-06
+**Snapshot date:** 2026-12-07
 **Working branch:** `feature/sa-67-agent-policy`
 **Release baseline:** `release/2026-12-06`
 
@@ -18,8 +18,9 @@ configured deployments.
 
 The existing application includes guest and candidate conversations, candidate
 profiles, role-aware staff workspaces, pre-registration, questionnaires,
-appointments, notifications, programme management, source-grounded answers,
-and optional local or OpenAI-compatible model providers. See
+candidate booking from staff-published appointment slots, notifications,
+programme management, source-grounded answers, and optional local or
+OpenAI-compatible model providers. See
 [architecture-and-api.md](architecture-and-api.md) for routes, access rules,
 request behavior, and architecture boundaries.
 
@@ -32,7 +33,8 @@ request behavior, and architecture boundaries.
   offline hashed vectors are not treated as semantic evidence and require
   lexical overlap.
 - Added multilingual routing and smoke cases for French, English, Arabizi, and
-  Arabic script, plus expected-source recall@4, MRR, and an unanswerable case.
+  Arabic script, plus expected-source recall@4, MRR, three unanswerable cases,
+  and six language-diverse prompts for configured provider comparisons.
 - Added local Ollama chat and embedding support. The Ollama chat path disables
   model thinking; other OpenAI-compatible providers retain their compatible
   chat endpoint.
@@ -43,11 +45,19 @@ request behavior, and architecture boundaries.
 
 - Added document publication status, validity, category/program metadata,
   version history, and indexing/synchronization job records.
-- Added admin document create, update/version, publish, delete, reindex, job
-  inspection, and failed-job retry endpoints. Retrieval is publication-gated.
-- Indexing and retries are synchronous/manual. PDF/DOCX upload and extraction,
-  durable file storage, a background worker, automatic retry/backoff, and a
-  complete field-level audit log are not implemented.
+- Added admin document create, update/version, publish, archive, delete,
+  reindex, job inspection/retry, PDF/DOCX upload/download, and field-level
+  audit-history endpoints. Uploaded source files are stored by document
+  version; replacing an upload creates a new draft version and clears stale
+  chunks. Retrieval remains publication-gated.
+- PDF/DOCX extraction rejects password-protected or unreadable files, scanned
+  documents without OCR, unsupported formats, files over 10 MiB, DOCX archives
+  expanding beyond 50 MiB, PDFs over 500 pages, and extracted text over 30,000
+  characters.
+- A persistent background worker claims queued index jobs, recovers stale
+  jobs, retries failures with backoff up to three attempts, and records
+  indexing-driven status changes. `DOCUMENT_SYNC_WORKER_ENABLED=false`
+  disables it for deterministic tests; it is enabled by default.
 
 ### Structured catalogue
 
@@ -85,10 +95,16 @@ request behavior, and architecture boundaries.
   ownership and workflow state; expired programmes cannot be used for drafts
   or submission, and elapsed appointments cannot be confirmed. Final
   pre-registration submission remains separate and consent-gated. No
-  model-executed write tools or appointment booking were added.
+  model-executed write tools were added; candidate slot booking requires an
+  explicit action through a validated API.
 - Added pre-registration drafts that candidates can edit privately and submit
   only with explicit consent. Drafts are hidden from academic reviewers until
   submission.
+- Extended interview preparation to proceed one question at a time, with a
+  neutral follow-up selected from the candidate's experience response. Staff
+  cannot see unfinished responses; after candidate submission, the staff view
+  reports responses by prompt/category without inferring competence, risk, or
+  reliability. Completion percentage is not an assessment score.
 - Added human-reviewed equivalence dossiers with candidate-private drafts,
   explicit consent on submission, institution-scoped academic review, and
   per-subject manual comparisons. Final approval/rejection requires a human
@@ -115,6 +131,21 @@ request behavior, and architecture boundaries.
   chat reply and recap generation in an isolated SQLite database. This confirms
   the flow works, not the model's overall quality.
 
+### NAU public website
+
+- Added the bilingual French-default NAU public homepage at `/`, preserving the
+  existing candidate and staff application at `/workspace`.
+- Added sampled NAU blue `#114388` and yellow `#f2c300` theme tokens, light and
+  dark themes, responsive navigation, institution and programme sections,
+  reduced-motion support, and locally stored WebP branding imagery. The hero
+  uses a locally stored official campus video with a local still-image fallback.
+- Added public programme, news, partner, admissions, contact, and newsletter
+  API routes. Public submissions require consent and are visible only through
+  administrator-protected review/deletion endpoints at
+  `/workspace/admin-inquiries`. News currently has no configured content feed.
+- The institution must set a retention period and approve privacy/anti-spam
+  controls before enabling these public forms in production.
+
 ## Database and migrations
 
 The current Alembic chain is:
@@ -130,12 +161,17 @@ The current Alembic chain is:
 | `0007_agent_policy` | Persistent agent tool and institution allowlist |
 | `0008_agent_safeguards` | Authenticated chat rate limits and agent policy audit history |
 | `0009_equivalence_dossiers` | Candidate equivalence dossiers and human subject comparisons |
+| `0010_document_files_audit` | Versioned uploaded files and document audit history |
+| `0011_appointment_slots` | Published candidate-bookable interview slots |
+| `0012_public_submissions` | Consented admissions, contact, and newsletter requests |
 
 The 0003 revision identifier was shortened to fit PostgreSQL's 32-character
 Alembic version column. PostgreSQL/pgvector compatibility was exercised with
-fresh and upgraded schemas. The configured PostgreSQL database has been migrated through
-`0009_equivalence_dossiers`. SQLite remains supported for isolated workflow
-tests and local development.
+fresh and upgraded schemas. The configured PostgreSQL database has been
+migrated through `0009_equivalence_dossiers`; apply `0010_document_files_audit`,
+`0011_appointment_slots`, and `0012_public_submissions` to deploy the document,
+booking, and public form features.
+SQLite remains supported for isolated workflow tests and local development.
 
 Use Alembic before starting a production deployment. Do not treat
 `Base.metadata.create_all()` as a replacement for reviewed migrations. Keep
@@ -144,15 +180,29 @@ documentation or source control.
 
 ## Validation evidence
 
-- Latest backend workflow suite: **34 passing tests** with the default isolated
+- Latest backend workflow suite: **44 passing tests** with the default isolated
   SQLite test setup, including equivalence review and SA-76 recap authorization,
   no-write preview, revalidation, trailing-response parsing, and Ollama
-  non-streaming request coverage.
-- Latest frontend typecheck: `npm run typecheck` passed.
-- `npm run build` passed in an isolated frontend source copy using a fresh
-  dependency install; the active project's `.next` directory was not touched.
-  Earlier attempts against the active project output hit `EPERM` on
-  `.next/trace`.
+  non-streaming request coverage. Public-site coverage includes consent,
+  admin-only submission review/deletion, and development-origin CORS preflights.
+  Document coverage includes upload/extraction,
+  binary download, audit history, replacement-version indexing, unauthorized
+  access rejection, and unreadable PDF rejection. Appointment coverage includes
+  candidate slot listing/booking, idempotent and competing bookings, schedule
+  conflicts, and slot withdrawal. Interview coverage includes adaptive
+  follow-ups, response validation, and withholding unsubmitted answers.
+- Latest frontend typecheck: `npm run typecheck` passed after the public site
+  and form-validation changes.
+- Full Alembic upgrade to `0012_public_submissions` passed against a disposable
+  SQLite database; the configured SQLite and PostgreSQL databases were not
+  changed. The previous `0006_orient_profile` duplicate-column issue was fixed
+  by making its add-column migration conditional.
+- Browser verification at a 390px viewport confirmed no horizontal overflow,
+  an expanding mobile menu, a playing hero video, a working admission dialog,
+  and language/theme switching. Form APIs were covered by backend tests rather
+  than submitting personal data in the browser.
+- `npm run build` passed in an isolated frontend source copy linked to the
+  existing dependencies; the active project's `.next` directory was untouched.
 - Focused browser acceptance passed against that production build and an
   isolated SQLite backend: the candidate reviewed and saved a private draft,
   then confirmed one proposed appointment and declined another. Test records
@@ -160,9 +210,9 @@ documentation or source control.
 - PostgreSQL migration verification: `alembic upgrade head` applied
   `0009_equivalence_dossiers`; `alembic current` reports
   `0009_equivalence_dossiers (head)`.
-- `git diff --check` is clean. Pylance reported no diagnostics in the changed
-  models, schemas, or workflow tests. `main.py` has existing FastAPI
-  `on_event` deprecation and unused-parameter warnings in other routes.
+- `git diff --check` is clean. Pylance reported no diagnostics in the new
+  document ingestion and job-worker modules. `main.py` still has existing
+  FastAPI `on_event` deprecation and unrelated type/unused-parameter warnings.
 - Earlier PostgreSQL workflow validation: **12 tests passed** against both a
   fresh schema and a simulated upgraded schema. Migrations through 0008 were
   applied afterward; the latest 28-test suite was not rerun against PostgreSQL.
@@ -172,26 +222,41 @@ documentation or source control.
 
 ## Remaining work and cautions
 
-- **Documents:** implement file upload/extraction, background indexing and
-  retries, monitoring, and an audit trail.
+- **Documents:** implement OCR for scanned sources, operational alerting and
+  monitoring for failed indexing jobs, and a retention policy for stored
+  source files and audit records.
 - **Agent safeguards:** persisted 20-message/60-second guest and account chat
   limits and admin-readable agent-policy audit history are implemented in
   `0008_agent_safeguards`. Complete the broader SA-63 privacy/security review.
   Keep tools read-only until write actions have explicit candidate confirmation
   and backend revalidation.
-- **Appointments:** proposed/confirmed appointment intervals are globally
-  reserved, conflict checks are serialized, and declining releases a slot.
+- **Appointments:** proposed/confirmed appointment intervals and published
+  slots are globally reserved; candidates can book published slots, and
+  conflict checks are serialized. Declining a proposal releases the interval.
   Separate interviewer/room schedules and external calendar integration remain
   unimplemented.
 - **Orientation:** improve guided information collection and validate
   recommendation relevance with candidates and advisers.
 - **Business workflows:** confirm institution-approved evidence and review
   practices for equivalence cases; expand SA-76 with full conversational
-  follow-up/questioning if required; and define reviewed adaptive interview
-  questions, assessment criteria, and competency reports (SA-78/79/80).
+  follow-up/questioning if required; and obtain the approved question bank,
+  reference answers, difficulty levels, and assessment criteria before adding
+  rubric-based competency reporting (SA-78/79/80).
 - **Production readiness:** verify official data and fees, complete privacy and
   security reviews, configure production secrets/HTTPS/backups/retention, and
   perform end-to-end acceptance with institution-approved criteria.
+- **NAU website:** populate a reviewed news feed and partner URLs, verify all
+  programme copy against institutional sources, complete accessibility and
+  institutional browser acceptance, and set a public-submission retention
+  period. Restart the backend after changing `FRONTEND_ORIGINS` so the updated
+  value is loaded.
+- **Privacy/security acceptance not yet performed:** obtain institutional
+  approval for candidate-data purpose, consent, access, and retention; define
+  deletion and audit-log retention; deploy with production secrets, HTTPS,
+  restricted database credentials, backups and restore tests; and verify
+  authorization, upload scanning, logging, and incident-response procedures in
+  the target environment. Existing automated tests are not a security
+  certification.
 - Visiora status for SA-76 was moved to In review after focused browser
   acceptance. The board does not expose a proof-submission control in the task
   view; validation evidence is recorded here.

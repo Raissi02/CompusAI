@@ -1,21 +1,23 @@
 import "@radix-ui/themes/styles.css";
 import "./globals.css";
-import { Theme } from "@radix-ui/themes";
 import { SmoothScroll } from "@/components/smooth-scroll";
+import { SitePreferencesProvider, SiteTheme } from "@/lib/site-preferences";
 
 export const metadata = {
-  title: "SmartCampus AI | University orientation",
+  title: "NAU | North American Private University",
   description:
-    "A guided university orientation and pre-registration experience for prospective students.",
+    "Découvrez les formations, les campus et les parcours de l’IIT et de l’ISB au sein de North American Private University, à Sfax.",
 };
 
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
   return (
-    <html lang="en">
+    <html lang="fr" suppressHydrationWarning>
       <body>
-        <Theme appearance="light" accentColor="green" grayColor="sand" radius="medium" scaling="100%">
-          <SmoothScroll>{children}</SmoothScroll>
-        </Theme>
+        <SitePreferencesProvider>
+          <SiteTheme>
+            <SmoothScroll>{children}</SmoothScroll>
+          </SiteTheme>
+        </SitePreferencesProvider>
       </body>
     </html>
   );

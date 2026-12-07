@@ -1,0 +1,781 @@
+"use client";
+
+import Image from "next/image";
+import Link from "next/link";
+import {
+  ArrowDown,
+  ArrowRight,
+  ChevronDown,
+  Globe2,
+  Menu,
+  Moon,
+  Sparkles,
+  Sun,
+  X,
+} from "lucide-react";
+import { AnimatePresence, motion, useReducedMotion } from "motion/react";
+import { FormEvent, useEffect, useState } from "react";
+import { Button, Dialog, Text, TextField } from "@radix-ui/themes";
+import {
+  PublicNewsItem,
+  PublicPartner,
+  PublicProgram,
+  api,
+  jsonBody,
+} from "@/lib/api";
+import {
+  newsletterSchema,
+  publicAdmissionSchema,
+  publicContactSchema,
+} from "@/lib/public-forms";
+import { SiteLanguage, useSitePreferences } from "@/lib/site-preferences";
+
+const copy = {
+  fr: {
+    skip: "Aller au contenu",
+    navLabel: "Navigation principale",
+    discover: "Découvrir",
+    iit: "IIT",
+    isb: "ISB",
+    group: "Groupe NAU",
+    contact: "Contact",
+    admissions: "Pré-inscription",
+    themeLight: "Activer le thème sombre",
+    themeDark: "Activer le thème clair",
+    openMenu: "Ouvrir le menu",
+    closeMenu: "Fermer le menu",
+    heroEyebrow: "North American Private University · Sfax",
+    heroTitle: "Une université. Des chemins pour demain.",
+    heroDescription:
+      "Explorez des formations en technologie, business et architecture au sein du groupe NAU.",
+    explorePrograms: "Explorer les formations",
+    discoverGroup: "Découvrir le groupe",
+    scroll: "Défiler pour découvrir",
+    programEyebrow: "Trouver sa voie",
+    programTitle: "Des formations pour construire la suite.",
+    programIntro:
+      "Parcourez une sélection des filières de l’IIT et de l’ISB. Les équipes pédagogiques restent votre référence pour les conditions d’admission et les programmes à jour.",
+    viewAll: "Voir les formations",
+    groupEyebrow: "Un groupe, plusieurs expertises",
+    groupTitle: "Choisissez votre environnement.",
+    groupIntro:
+      "Découvrez les institutions et les expertises réunies au sein du groupe NAU.",
+    learnMore: "En savoir plus",
+    globalEyebrow: "À Sfax, ouverts sur le monde",
+    globalTitle: "Des idées qui voyagent.",
+    globalDescription:
+      "Des parcours ancrés à Sfax, avec des possibilités de collaboration et d’ouverture internationale.",
+    statInstitutions: "institutions mises en avant",
+    statPrograms: "filières présentées",
+    statAddresses: "adresses à Sfax",
+    aiEyebrow: "SmartCampus AI",
+    aiTitle: "Un premier échange pour clarifier vos options.",
+    aiDescription:
+      "Posez vos questions sur les parcours et préparez une discussion avec un conseiller. Les réponses s’appuient sur les sources disponibles; les décisions d’admission restent humaines.",
+    aiCta: "Découvrir l’assistant",
+    aiModalTitle: "Votre espace d’orientation",
+    aiModalDescription:
+      "L’assistant SmartCampus AI aide à explorer les formations publiées et à préparer un échange avec l’équipe pédagogique.",
+    aiModalAction: "Ouvrir SmartCampus AI",
+    newsEyebrow: "La vie du groupe",
+    newsTitle: "Apprendre, créer, rencontrer.",
+    newsIntro:
+      "Découvrez les campus, les projets et les actualités directement auprès des institutions.",
+    newsIit: "Découvrir l’IIT",
+    newsIsb: "Découvrir l’ISB",
+    newsEmpty: "Aucune actualité n’est publiée ici pour le moment.",
+    loading: "Chargement…",
+    retry: "Réessayer",
+    partnersEyebrow: "Ouverture internationale",
+    partnersTitle: "Des échanges au-delà des frontières.",
+    partnersIntro:
+      "Les partenariats et leurs modalités évoluent. Contactez l’institution pour connaître les opportunités en cours.",
+    newsletterTitle: "Recevoir les nouvelles du groupe NAU",
+    newsletterDescription:
+      "Laissez votre adresse e-mail pour recevoir les informations du groupe.",
+    emailPlaceholder: "Votre adresse e-mail",
+    subscribe: "S’inscrire",
+    subscribing: "Envoi…",
+    subscribed: "Merci, votre inscription est prise en compte.",
+    contactEyebrow: "Parlons de votre projet",
+    contactTitle: "Les équipes sont à votre écoute.",
+    contactDescription:
+      "Pour toute question sur les formations, l’admission ou les campus, contactez-nous.",
+    addressIit: "Route de Tunis km 10, Technopole El Ons, Sfax",
+    addressIsb: "Route Mharza km 1,5, Sfax",
+    phoneIit: "(+216) 74 46 50 20",
+    phoneIsb: "(+216) 70 28 26 00",
+    footerText: "North American Private University · Sfax, Tunisie",
+    footerWorkspace: "Espace d’orientation",
+    footerPrivacy: "Les informations de programme doivent être confirmées auprès de l’institution.",
+    formName: "Nom complet",
+    formPhone: "Téléphone",
+    formProgram: "Formation souhaitée",
+    formInstitution: "Institution",
+    formConsent:
+      "J’accepte que l’équipe concernée me contacte au sujet de ma demande.",
+    newsletterConsent: "J’accepte de recevoir les actualités. Pour me désinscrire, je peux écrire à info@nau.tn.",
+    sendMessage: "Écrire à l’équipe",
+    formMessage: "Votre message",
+    formSubmit: "Envoyer ma demande",
+    formSending: "Envoi en cours…",
+    formSuccess: "Votre demande a bien été transmise.",
+    formError: "La demande n’a pas pu être envoyée. Réessayez ou contactez l’institution.",
+    formValidation: "Vérifiez les champs et votre consentement avant l’envoi.",
+    close: "Fermer",
+    institutionIit: "Institut International de Technologie",
+    institutionIsb: "International School of Business",
+    institutionIsa: "IIT Section of Architecture",
+    institutionHealth: "Institut International des Sciences de la Santé",
+    institutionExecutive: "NAU Executive",
+    institutionGroup: "North American Private University",
+    sloganIit: "We inspire minds!",
+    sloganIsb: "Learners today... Leaders tomorrow",
+  },
+  en: {
+    skip: "Skip to content",
+    navLabel: "Main navigation",
+    discover: "Discover",
+    iit: "IIT",
+    isb: "ISB",
+    group: "NAU Group",
+    contact: "Contact",
+    admissions: "Pre-register",
+    themeLight: "Switch to dark theme",
+    themeDark: "Switch to light theme",
+    openMenu: "Open menu",
+    closeMenu: "Close menu",
+    heroEyebrow: "North American Private University · Sfax",
+    heroTitle: "One university. Many paths to what’s next.",
+    heroDescription:
+      "Explore programmes in technology, business and architecture within the NAU group.",
+    explorePrograms: "Explore programmes",
+    discoverGroup: "Discover the group",
+    scroll: "Scroll to discover",
+    programEyebrow: "Find your direction",
+    programTitle: "Programmes to help shape what comes next.",
+    programIntro:
+      "Explore selected IIT and ISB study paths. Academic teams remain your source for current programme and admission information.",
+    viewAll: "Explore all programmes",
+    groupEyebrow: "One group, many areas of expertise",
+    groupTitle: "Find your community.",
+    groupIntro: "Discover the institutions and expertise brought together by the NAU group.",
+    learnMore: "Learn more",
+    globalEyebrow: "Based in Sfax, connected to the world",
+    globalTitle: "Ideas that travel.",
+    globalDescription:
+      "Study paths rooted in Sfax, with opportunities for collaboration and international exchange.",
+    statInstitutions: "featured institutions",
+    statPrograms: "study paths featured",
+    statAddresses: "Sfax locations",
+    aiEyebrow: "SmartCampus AI",
+    aiTitle: "A first conversation to explore your options.",
+    aiDescription:
+      "Ask about published study paths and prepare to speak with an adviser. Responses use available sources; admission decisions remain with people.",
+    aiCta: "Explore the assistant",
+    aiModalTitle: "Your orientation workspace",
+    aiModalDescription:
+      "SmartCampus AI helps you explore published programmes and prepare for a conversation with an academic adviser.",
+    aiModalAction: "Open SmartCampus AI",
+    newsEyebrow: "Life across the group",
+    newsTitle: "Learn, create, connect.",
+    newsIntro:
+      "Explore campus life, projects and updates directly from the institutions.",
+    newsIit: "Discover IIT",
+    newsIsb: "Discover ISB",
+    newsEmpty: "There are no updates published here yet.",
+    loading: "Loading…",
+    retry: "Retry",
+    partnersEyebrow: "International outlook",
+    partnersTitle: "Learning beyond borders.",
+    partnersIntro:
+      "Partnerships and opportunities change over time. Contact the institution for current details.",
+    newsletterTitle: "Get updates from the NAU group",
+    newsletterDescription: "Subscribe with your email address to receive group updates.",
+    emailPlaceholder: "Your email address",
+    subscribe: "Subscribe",
+    subscribing: "Sending…",
+    subscribed: "Thanks, your subscription has been received.",
+    contactEyebrow: "Let’s talk about your plans",
+    contactTitle: "Our teams are here to help.",
+    contactDescription:
+      "For questions about programmes, admissions or campuses, get in touch.",
+    addressIit: "Route de Tunis km 10, Technopole El Ons, Sfax",
+    addressIsb: "Route Mharza km 1.5, Sfax",
+    phoneIit: "(+216) 74 46 50 20",
+    phoneIsb: "(+216) 70 28 26 00",
+    footerText: "North American Private University · Sfax, Tunisia",
+    footerWorkspace: "Orientation workspace",
+    footerPrivacy: "Programme information should be confirmed with the institution.",
+    formName: "Full name",
+    formPhone: "Phone",
+    formProgram: "Programme of interest",
+    formInstitution: "Institution",
+    formConsent: "I agree to be contacted about this request.",
+    newsletterConsent: "I agree to receive updates. To unsubscribe, I can email info@nau.tn.",
+    sendMessage: "Send a message",
+    formMessage: "Your message",
+    formSubmit: "Send my request",
+    formSending: "Sending…",
+    formSuccess: "Your request has been sent.",
+    formError: "We could not send your request. Try again or contact the institution.",
+    formValidation: "Check the form fields and consent before submitting.",
+    close: "Close",
+    institutionIit: "International Institute of Technology",
+    institutionIsb: "International School of Business",
+    institutionIsa: "IIT Section of Architecture",
+    institutionHealth: "International Institute of Health Sciences",
+    institutionExecutive: "NAU Executive",
+    institutionGroup: "North American Private University",
+    sloganIit: "We inspire minds!",
+    sloganIsb: "Learners today... Leaders tomorrow",
+  },
+} as const;
+
+const programs = [
+  { institution: "IIT", fr: "Réseaux & Cybersécurité", en: "Networks & Cybersecurity", levelFr: "Licence", levelEn: "Bachelor’s", href: "https://iit.tn" },
+  { institution: "IIT", fr: "Systèmes embarqués & IoT", en: "Embedded Systems & IoT", levelFr: "Licence", levelEn: "Bachelor’s", href: "https://iit.tn" },
+  { institution: "IIT", fr: "Génie logiciel", en: "Software Engineering", levelFr: "Licence", levelEn: "Bachelor’s", href: "https://iit.tn" },
+  { institution: "IIT", fr: "Architecture", en: "Architecture", levelFr: "Architecture", levelEn: "Architecture", href: "https://iit.tn" },
+  { institution: "ISB", fr: "Business Intelligence", en: "Business Intelligence", levelFr: "Licence", levelEn: "Bachelor’s", href: "https://isb.tn" },
+  { institution: "ISB", fr: "Business Administration", en: "Business Administration", levelFr: "Licence · ENG", levelEn: "Bachelor’s · ENG", href: "https://isb.tn" },
+];
+
+const institutions = [
+  { key: "iit", label: "IIT", descriptionKey: "institutionIit", href: "https://iit.tn", image: "/students-studying.jpg", logo: "/images/brand/logo-iit-blanc.webp" },
+  { key: "isb", label: "ISB", descriptionKey: "institutionIsb", href: "https://isb.tn", image: "/images/brand/isb-campus.webp", logo: "/images/brand/logo-isb.webp" },
+  { key: "isa", label: "ISA", descriptionKey: "institutionIsa", href: "https://isa.tn" },
+  { key: "health", label: "2i2s", descriptionKey: "institutionHealth", href: "https://2i2s.tn" },
+  { key: "executive", label: "NAU Executive", descriptionKey: "institutionExecutive", href: "https://nauexecutive.com" },
+];
+
+function displayNewsDate(value: string, language: SiteLanguage) {
+  return new Intl.DateTimeFormat(language, { dateStyle: "medium" }).format(new Date(value));
+}
+
+function AdmissionForm({
+  language,
+}: {
+  language: SiteLanguage;
+}) {
+  const text = copy[language];
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [success, setSuccess] = useState(false);
+  const [institution, setInstitution] = useState<"IIT" | "ISB">("IIT");
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const formElement = event.currentTarget;
+    const form = new FormData(formElement);
+    const parsed = publicAdmissionSchema.safeParse({
+      name: form.get("name"),
+      email: form.get("email"),
+      phone: form.get("phone"),
+      program: form.get("program"),
+      institution,
+      consent: form.get("consent") === "on",
+    });
+    if (!parsed.success) {
+      setError(text.formValidation);
+      return;
+    }
+    setBusy(true);
+    setError("");
+    try {
+      await api("/api/admissions", {
+        method: "POST",
+        body: jsonBody(parsed.data),
+      });
+      setSuccess(true);
+      formElement.reset();
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : text.formError);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (success) {
+    return <p className="site-form-success" role="status">{text.formSuccess}</p>;
+  }
+
+  return (
+    <form className="site-form" onSubmit={submit} aria-busy={busy}>
+      <label>{text.formName}<input name="name" autoComplete="name" minLength={2} maxLength={160} required /></label>
+      <label>{language === "fr" ? "E-mail" : "Email"}<input name="email" type="email" autoComplete="email" maxLength={320} required /></label>
+      <label>{text.formPhone}<input name="phone" type="tel" autoComplete="tel" minLength={7} maxLength={32} required /></label>
+      <label>{text.formInstitution}
+        <select
+          value={institution}
+          onChange={(event) => {
+            const value = event.target.value;
+            if (value === "IIT" || value === "ISB") setInstitution(value);
+          }}
+        >
+          <option value="IIT">IIT</option>
+          <option value="ISB">ISB</option>
+        </select>
+      </label>
+      <label>{text.formProgram}<input name="program" minLength={2} maxLength={180} required /></label>
+      <label className="site-consent"><input name="consent" type="checkbox" required /> <span>{text.formConsent}</span></label>
+      {error && <p className="site-form-error" role="alert">{error}</p>}
+      <Button type="submit" disabled={busy}>{busy ? text.formSending : text.formSubmit}<ArrowRight size={16} aria-hidden="true" /></Button>
+    </form>
+  );
+}
+
+function ContactForm({ language }: { language: SiteLanguage }) {
+  const text = copy[language];
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [success, setSuccess] = useState(false);
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const formElement = event.currentTarget;
+    const form = new FormData(formElement);
+    const parsed = publicContactSchema.safeParse({
+      name: form.get("name"),
+      email: form.get("email"),
+      message: form.get("message"),
+      consent: form.get("consent") === "on",
+    });
+    if (!parsed.success) {
+      setError(text.formValidation);
+      return;
+    }
+    setBusy(true);
+    setError("");
+    try {
+      await api("/api/contact", { method: "POST", body: jsonBody(parsed.data) });
+      formElement.reset();
+      setSuccess(true);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : text.formError);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (success) return <p className="site-form-success" role="status">{text.formSuccess}</p>;
+
+  return (
+    <form className="site-form" onSubmit={submit} aria-busy={busy}>
+      <label>{text.formName}<input name="name" autoComplete="name" minLength={2} maxLength={160} required /></label>
+      <label>{language === "fr" ? "E-mail" : "Email"}<input name="email" type="email" autoComplete="email" maxLength={320} required /></label>
+      <label>{text.formMessage}<textarea name="message" minLength={10} maxLength={4000} rows={5} required /></label>
+      <label className="site-consent"><input name="consent" type="checkbox" required /> <span>{text.formConsent}</span></label>
+      {error && <p className="site-form-error" role="alert">{error}</p>}
+      <Button type="submit" disabled={busy}>{busy ? text.formSending : text.sendMessage}<ArrowRight size={16} aria-hidden="true" /></Button>
+    </form>
+  );
+}
+
+export function PublicSite() {
+  const { language, setLanguage, theme, toggleTheme } = useSitePreferences();
+  const text = copy[language];
+  const reduceMotion = useReducedMotion();
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [admissionOpen, setAdmissionOpen] = useState(false);
+  const [contactOpen, setContactOpen] = useState(false);
+  const [aiOpen, setAiOpen] = useState(false);
+  const [newsletterBusy, setNewsletterBusy] = useState(false);
+  const [newsletterMessage, setNewsletterMessage] = useState("");
+  const [newsletterError, setNewsletterError] = useState("");
+  const [publicPrograms, setPublicPrograms] = useState<PublicProgram[]>([]);
+  const [programError, setProgramError] = useState("");
+  const [news, setNews] = useState<PublicNewsItem[]>([]);
+  const [newsState, setNewsState] = useState<"loading" | "ready" | "error">("loading");
+  const [newsError, setNewsError] = useState("");
+  const [partnerItems, setPartnerItems] = useState<PublicPartner[]>([]);
+  const [partnersState, setPartnersState] = useState<"loading" | "ready" | "error">("loading");
+  const [partnersError, setPartnersError] = useState("");
+
+  useEffect(() => {
+    let active = true;
+    void api<PublicProgram[]>("/api/public/programs")
+      .then((result) => { if (active) setPublicPrograms(result); })
+      .catch((caught: unknown) => { if (active) setProgramError(caught instanceof Error ? caught.message : text.formError); });
+    void api<PublicNewsItem[]>("/api/news")
+      .then((result) => {
+        if (active) {
+          setNews(result);
+          setNewsState("ready");
+        }
+      })
+      .catch((caught: unknown) => {
+        if (active) {
+          setNewsError(caught instanceof Error ? caught.message : text.formError);
+          setNewsState("error");
+        }
+      });
+    void api<PublicPartner[]>("/api/partners")
+      .then((result) => {
+        if (active) {
+          setPartnerItems(result);
+          setPartnersState("ready");
+        }
+      })
+      .catch((caught: unknown) => {
+        if (active) {
+          setPartnersError(caught instanceof Error ? caught.message : text.formError);
+          setPartnersState("error");
+        }
+      });
+    return () => { active = false; };
+  }, [text.formError]);
+
+  async function subscribe(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const formElement = event.currentTarget;
+    const form = new FormData(formElement);
+    const parsed = newsletterSchema.safeParse({
+      email: form.get("email"),
+      consent: form.get("consent") === "on",
+    });
+    if (!parsed.success) {
+      setNewsletterError(text.formValidation);
+      return;
+    }
+    setNewsletterBusy(true);
+    setNewsletterMessage("");
+    setNewsletterError("");
+    try {
+      await api("/api/newsletter", {
+        method: "POST",
+        body: jsonBody(parsed.data),
+      });
+      setNewsletterMessage(text.subscribed);
+      formElement.reset();
+    } catch (caught) {
+      setNewsletterError(caught instanceof Error ? caught.message : text.formError);
+    } finally {
+      setNewsletterBusy(false);
+    }
+  }
+
+  const transition = reduceMotion ? { duration: 0 } : { duration: 0.45, ease: "easeOut" as const };
+  const visiblePrograms = publicPrograms.length
+    ? publicPrograms.slice(0, 6).map((program) => ({
+        institution: program.institution,
+        fr: program.title,
+        en: program.title,
+        levelFr: program.level,
+        levelEn: program.level,
+        href: program.institution === "IIT" ? "https://iit.tn" : "https://isb.tn",
+      }))
+    : programs;
+
+  return (
+    <main className="nau-site" id="main-content">
+      <a className="site-skip-link" href="#site-content">{text.skip}</a>
+      <header className="site-header">
+        <Link className="site-brand" href="/" aria-label={text.institutionGroup}>
+          <span className="site-brand-logo">
+            <Image src="/images/brand/naulogo.webp" alt="" width={148} height={80} priority />
+          </span>
+          <span className="site-brand-text"><strong>NAU</strong><small>SFAX · TUNISIA</small></span>
+        </Link>
+        <button
+          className="site-mobile-toggle"
+          type="button"
+          aria-expanded={menuOpen}
+          aria-controls="site-navigation"
+          aria-label={menuOpen ? text.closeMenu : text.openMenu}
+          onClick={() => setMenuOpen((open) => !open)}
+        >
+          {menuOpen ? <X size={21} /> : <Menu size={21} />}
+        </button>
+        <nav id="site-navigation" className={`site-navigation ${menuOpen ? "is-open" : ""}`} aria-label={text.navLabel}>
+          <a href="#formations" onClick={() => setMenuOpen(false)}>{text.discover}</a>
+          <details className="site-nav-menu">
+            <summary>{text.iit}<ChevronDown size={14} /></summary>
+            <div className="site-mega-menu">
+              <span className="site-menu-kicker">IIT</span>
+              <a href="#formations" onClick={() => setMenuOpen(false)}>{language === "fr" ? "Licences & ingénierie" : "Bachelor’s & engineering"}</a>
+              <a href="https://iit.tn" target="_blank" rel="noreferrer">{language === "fr" ? "Université · Campus · R&D" : "University · Campus · Research"}</a>
+              <a href="https://iit.tn" target="_blank" rel="noreferrer">{language === "fr" ? "Admission & vie estudiantine" : "Admissions & student life"}</a>
+            </div>
+          </details>
+          <details className="site-nav-menu">
+            <summary>{text.isb}<ChevronDown size={14} /></summary>
+            <div className="site-mega-menu">
+              <span className="site-menu-kicker">ISB</span>
+              <a href="#formations" onClick={() => setMenuOpen(false)}>{language === "fr" ? "Licences & Masters" : "Bachelor’s & Master’s"}</a>
+              <a href="https://isb.tn" target="_blank" rel="noreferrer">{language === "fr" ? "À propos & international" : "About & international"}</a>
+              <a href="https://isb.tn" target="_blank" rel="noreferrer">{language === "fr" ? "Vie estudiantine & carrière" : "Student life & careers"}</a>
+            </div>
+          </details>
+          <details className="site-nav-menu">
+            <summary>{text.group}<ChevronDown size={14} /></summary>
+            <div className="site-mega-menu">
+              <span className="site-menu-kicker">NAU GROUP</span>
+              {institutions.map((item) => <a href={item.href} target="_blank" rel="noreferrer" key={item.key}>{item.label}</a>)}
+            </div>
+          </details>
+          <a href="#contact" onClick={() => setMenuOpen(false)}>{text.contact}</a>
+        </nav>
+        <div className="site-actions">
+          <button className="site-icon-button" type="button" onClick={() => setLanguage(language === "fr" ? "en" : "fr")} aria-label={language === "fr" ? "Switch to English" : "Passer en français"}>
+            <Globe2 size={17} aria-hidden="true" /><span>{language.toUpperCase()}</span>
+          </button>
+          <button className="site-icon-button" type="button" onClick={toggleTheme} aria-label={theme === "light" ? text.themeLight : text.themeDark}>
+            {theme === "light" ? <Moon size={17} aria-hidden="true" /> : <Sun size={17} aria-hidden="true" />}
+          </button>
+          <Button className="site-header-cta" onClick={() => setAdmissionOpen(true)}>{text.admissions}<ArrowRight size={15} aria-hidden="true" /></Button>
+        </div>
+      </header>
+
+      <div id="site-content">
+        <section className="site-hero" aria-labelledby="hero-title">
+          <Image
+            className="site-hero-image"
+            src="/students-studying.jpg"
+            alt=""
+            fill
+            priority
+            sizes="100vw"
+          />
+          {!reduceMotion && (
+            <video
+              className="site-hero-video"
+              autoPlay
+              loop
+              muted
+              playsInline
+              preload="none"
+              poster="/students-studying.jpg"
+              aria-hidden="true"
+            >
+              <source src="/images/brand/nau-campus.mp4" type="video/mp4" />
+            </video>
+          )}
+          <div className="site-hero-shade" />
+          <div className="site-hero-content">
+            <motion.p className="site-eyebrow site-eyebrow-light" initial={reduceMotion ? false : { opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} transition={transition}>
+              <span />{text.heroEyebrow}
+            </motion.p>
+            <motion.h1 id="hero-title" initial={reduceMotion ? false : { opacity: 0, y: 18 }} animate={{ opacity: 1, y: 0 }} transition={{ ...transition, delay: reduceMotion ? 0 : 0.08 }}>
+              {text.heroTitle}
+            </motion.h1>
+            <motion.p className="site-hero-description" initial={reduceMotion ? false : { opacity: 0, y: 18 }} animate={{ opacity: 1, y: 0 }} transition={{ ...transition, delay: reduceMotion ? 0 : 0.16 }}>
+              {text.heroDescription}
+            </motion.p>
+            <div className="site-hero-actions">
+              <a className="site-button site-button-gold" href="#formations">{text.explorePrograms}<ArrowRight size={17} /></a>
+              <a className="site-button site-button-glass" href="#groupe">{text.discoverGroup}</a>
+            </div>
+            <div className="site-hero-slogans">
+              <span>{text.sloganIit}</span><i aria-hidden="true" />
+              <span>{text.sloganIsb}</span>
+            </div>
+          </div>
+          <a className="site-scroll-cue" href="#formations"><ArrowDown size={16} />{text.scroll}</a>
+          <span className="site-hero-index" aria-hidden="true">01 / NAU</span>
+        </section>
+
+        <section className="site-section site-programs" id="formations" aria-labelledby="program-title">
+          <div className="site-section-heading">
+            <div>
+              <p className="site-eyebrow"><span />{text.programEyebrow}</p>
+              <h2 id="program-title">{text.programTitle}</h2>
+            </div>
+            <p>{text.programIntro}</p>
+          </div>
+          <div className="site-program-grid">
+            {visiblePrograms.map((program, index) => (
+              <motion.a
+                className={`site-program-card site-program-${program.institution.toLowerCase()}`}
+                href={program.href}
+                target="_blank"
+                rel="noreferrer"
+                key={`${program.institution}-${program.fr}`}
+                initial={reduceMotion ? false : { opacity: 0, y: 18 }}
+                whileInView={{ opacity: 1, y: 0 }}
+                viewport={{ once: true, margin: "-40px" }}
+                transition={{ ...transition, delay: reduceMotion ? 0 : index * 0.045 }}
+              >
+                <span className="site-program-top"><span>{program.institution}</span><ArrowRight size={16} /></span>
+                <span className="site-program-title">{language === "fr" ? program.fr : program.en}</span>
+                <span className="site-program-level">{language === "fr" ? program.levelFr : program.levelEn}</span>
+              </motion.a>
+            ))}
+          </div>
+          {programError && <p className="site-inline-error" role="alert">{programError}</p>}
+          <a className="site-text-link" href="https://iit.tn" target="_blank" rel="noreferrer">{text.viewAll}<ArrowRight size={16} /></a>
+        </section>
+
+        <section className="site-world-section" aria-labelledby="world-title">
+          <div className="site-world-image">
+            <Image src="/images/brand/isb-campus.webp" alt={language === "fr" ? "Étudiants de l’ISB réunis sur scène" : "ISB students gathered on stage"} fill sizes="(max-width: 760px) 100vw, 48vw" />
+          </div>
+          <div className="site-world-copy">
+            <p className="site-eyebrow site-eyebrow-light"><span />{text.globalEyebrow}</p>
+            <h2 id="world-title">{text.globalTitle}</h2>
+            <p>{text.globalDescription}</p>
+            <div className="site-stats">
+              <div><strong>02</strong><span>{text.statInstitutions}</span></div>
+              <div><strong>18</strong><span>{text.statPrograms}</span></div>
+              <div><strong>02</strong><span>{text.statAddresses}</span></div>
+            </div>
+          </div>
+        </section>
+
+        <section className="site-section site-group" id="groupe" aria-labelledby="group-title">
+          <div className="site-section-heading">
+            <div>
+              <p className="site-eyebrow"><span />{text.groupEyebrow}</p>
+              <h2 id="group-title">{text.groupTitle}</h2>
+            </div>
+            <p>{text.groupIntro}</p>
+          </div>
+          <div className="site-institution-grid">
+            {institutions.map((institution) => (
+              <a className={`site-institution-card ${institution.image ? "has-image" : ""}`} href={institution.href} target="_blank" rel="noreferrer" key={institution.key}>
+                {institution.image && <Image src={institution.image} alt="" fill sizes="(max-width: 760px) 100vw, 33vw" />}
+                {institution.logo && <span className="site-institution-logo"><Image src={institution.logo} alt={`${institution.label} logo`} width={128} height={72} /></span>}
+                <span className="site-institution-overlay" />
+                <span className="site-institution-name">{institution.label}</span>
+                <span className="site-institution-description">{text[institution.descriptionKey as keyof typeof text]}</span>
+                <span className="site-institution-link">{text.learnMore}<ArrowRight size={15} /></span>
+              </a>
+            ))}
+          </div>
+        </section>
+
+        <section className="site-ai-section" aria-labelledby="ai-title">
+          <div className="site-ai-orbit" aria-hidden="true"><span /><span /><span /></div>
+          <div className="site-ai-copy">
+            <p className="site-eyebrow site-eyebrow-light"><span /><Sparkles size={14} />{text.aiEyebrow}</p>
+            <h2 id="ai-title">{text.aiTitle}</h2>
+            <p>{text.aiDescription}</p>
+            <button className="site-button site-button-gold" type="button" onClick={() => setAiOpen(true)}>{text.aiCta}<ArrowRight size={17} /></button>
+          </div>
+          <div className="site-ai-mark" aria-hidden="true">AI</div>
+        </section>
+
+        <section className="site-section site-news" aria-labelledby="news-title">
+          <div className="site-section-heading">
+            <div>
+              <p className="site-eyebrow"><span />{text.newsEyebrow}</p>
+              <h2 id="news-title">{text.newsTitle}</h2>
+            </div>
+            <p>{text.newsIntro}</p>
+          </div>
+          {newsState === "loading" && <p className="site-content-state" role="status">{text.loading}</p>}
+          {newsState === "error" && <p className="site-inline-error" role="alert">{newsError}</p>}
+          {newsState === "ready" && news.length > 0 && (
+            <div className="site-news-grid">
+              {news.map((item) => (
+                <a className="site-news-card site-news-item" href={item.url} target="_blank" rel="noreferrer" key={item.id}>
+                  <span className="site-news-label">{item.institution} · {displayNewsDate(item.published_at, language)}</span>
+                  <strong>{item.title}</strong><p>{item.summary}</p><ArrowRight size={17} />
+                </a>
+              ))}
+            </div>
+          )}
+          {newsState === "ready" && news.length === 0 && (
+            <div className="site-news-empty">
+              <Text size="2" color="gray">{text.newsEmpty}</Text>
+              <div><a href="https://iit.tn" target="_blank" rel="noreferrer">{text.newsIit}<ArrowRight size={15} /></a><a href="https://isb.tn" target="_blank" rel="noreferrer">{text.newsIsb}<ArrowRight size={15} /></a></div>
+            </div>
+          )}
+        </section>
+
+        <section className="site-partners" aria-labelledby="partners-title">
+          <div className="site-partners-copy">
+            <p className="site-eyebrow"><span />{text.partnersEyebrow}</p>
+            <h2 id="partners-title">{text.partnersTitle}</h2>
+            <p>{text.partnersIntro}</p>
+          </div>
+          {partnersState === "loading" && <p className="site-content-state" role="status">{text.loading}</p>}
+          {partnersState === "error" && <p className="site-inline-error" role="alert">{partnersError}</p>}
+          {partnersState === "ready" && partnerItems.length === 0 && <p className="site-content-state">{text.newsEmpty}</p>}
+          {partnersState === "ready" && partnerItems.length > 0 && (
+            <div className="site-partner-list" aria-label={text.partnersEyebrow}>
+              {partnerItems.map((partner) => partner.url
+                ? <a href={partner.url} target="_blank" rel="noreferrer" key={partner.name}>{partner.name}</a>
+                : <span key={partner.name}>{partner.name}</span>)}
+            </div>
+          )}
+        </section>
+
+        <section className="site-newsletter">
+          <div>
+            <p className="site-eyebrow site-eyebrow-light"><span />NAU · NEWS</p>
+            <h2>{text.newsletterTitle}</h2>
+            <p>{text.newsletterDescription}</p>
+          </div>
+          <form className="site-newsletter-form" onSubmit={subscribe} aria-busy={newsletterBusy}>
+            <div className="site-newsletter-input">
+              <TextField.Root name="email" type="email" autoComplete="email" placeholder={text.emailPlaceholder} aria-label={text.emailPlaceholder} maxLength={320} required />
+              <Button type="submit" disabled={newsletterBusy}>{newsletterBusy ? text.subscribing : text.subscribe}<ArrowRight size={15} /></Button>
+            </div>
+            <label className="site-consent site-newsletter-consent">
+              <input name="consent" type="checkbox" required />
+              <span>{text.newsletterConsent}</span>
+            </label>
+            {newsletterMessage && <p className="site-form-success" role="status">{newsletterMessage}</p>}
+            {newsletterError && <p className="site-form-error" role="alert">{newsletterError}</p>}
+          </form>
+        </section>
+
+        <section className="site-contact site-section" id="contact" aria-labelledby="contact-title">
+          <div>
+            <p className="site-eyebrow"><span />{text.contactEyebrow}</p>
+            <h2 id="contact-title">{text.contactTitle}</h2>
+            <p className="site-contact-intro">{text.contactDescription}</p>
+            <Button className="site-contact-button" onClick={() => setContactOpen(true)}>{text.sendMessage}<ArrowRight size={16} /></Button>
+          </div>
+          <div className="site-contact-details">
+            <article><span>IIT</span><p>{text.addressIit}</p><a href="tel:+21674465020">{text.phoneIit}</a><a href="mailto:info@iit.tn">info@iit.tn</a></article>
+            <article><span>ISB</span><p>{text.addressIsb}</p><a href="tel:+21670282600">{text.phoneIsb}</a><a href="mailto:info@isb.ens.tn">info@isb.ens.tn</a></article>
+            <article><span>NAU</span><p>{language === "fr" ? "North American Private University, Sfax" : "North American Private University, Sfax"}</p><a href="mailto:info@nau.tn">info@nau.tn</a></article>
+          </div>
+        </section>
+      </div>
+
+      <footer className="site-footer">
+        <Link className="site-footer-brand" href="/" aria-label="NAU home">
+          <Image src="/images/brand/naulogo.webp" alt="North American Private University" width={140} height={76} />
+        </Link>
+        <p>{text.footerText}</p>
+        <div><Link href="/workspace">{text.footerWorkspace}</Link><span>{text.footerPrivacy}</span></div>
+        <span className="site-copyright">© {new Date().getFullYear()} NAU</span>
+      </footer>
+
+      <Dialog.Root open={admissionOpen} onOpenChange={setAdmissionOpen}>
+        <Dialog.Content className="site-dialog-content" maxWidth="480px">
+          <Dialog.Title>{text.admissions}</Dialog.Title>
+          <Dialog.Description size="2" mb="4">{language === "fr" ? "Indiquez vos coordonnées et l’équipe de l’institution sélectionnée vous recontactera." : "Share your details and the selected institution’s team will contact you."}</Dialog.Description>
+          <AdmissionForm language={language} />
+          <Dialog.Close>
+            <Button className="site-dialog-close" variant="ghost" aria-label={text.close}>{text.close}</Button>
+          </Dialog.Close>
+        </Dialog.Content>
+      </Dialog.Root>
+
+      <Dialog.Root open={contactOpen} onOpenChange={setContactOpen}>
+        <Dialog.Content className="site-dialog-content" maxWidth="480px">
+          <Dialog.Title>{text.contact}</Dialog.Title>
+          <Dialog.Description size="2" mb="4">{text.contactDescription}</Dialog.Description>
+          <ContactForm language={language} />
+          <Dialog.Close><Button className="site-dialog-close" variant="ghost">{text.close}</Button></Dialog.Close>
+        </Dialog.Content>
+      </Dialog.Root>
+
+      <Dialog.Root open={aiOpen} onOpenChange={setAiOpen}>
+        <Dialog.Content className="site-dialog-content" maxWidth="440px">
+          <Dialog.Title>{text.aiModalTitle}</Dialog.Title>
+          <Dialog.Description size="2" mb="4">{text.aiModalDescription}</Dialog.Description>
+          <Link className="site-button site-button-blue" href="/workspace">{text.aiModalAction}<ArrowRight size={16} /></Link>
+          <Dialog.Close><Button className="site-dialog-close" variant="ghost">{text.close}</Button></Dialog.Close>
+        </Dialog.Content>
+      </Dialog.Root>
+      <AnimatePresence>
+        {menuOpen && <motion.span className="site-menu-scrim" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} aria-hidden="true" onClick={() => setMenuOpen(false)} />}
+      </AnimatePresence>
+    </main>
+  );
+}

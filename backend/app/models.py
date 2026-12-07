@@ -14,6 +14,7 @@ from sqlalchemy import (
     ForeignKey,
     Integer,
     JSON,
+    LargeBinary,
     Numeric,
     String,
     Table,
@@ -386,6 +387,44 @@ class DocumentSyncJob(Base):
     document: Mapped[Optional[KnowledgeDocument]] = relationship(back_populates="sync_jobs")
 
 
+class KnowledgeDocumentFile(Base):
+    __tablename__ = "knowledge_document_files"
+    __table_args__ = (
+        UniqueConstraint("document_id", "version", name="uq_document_file_version"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    document_id: Mapped[int] = mapped_column(
+        ForeignKey("knowledge_documents.id", ondelete="CASCADE"), index=True
+    )
+    version: Mapped[int] = mapped_column(Integer)
+    original_filename: Mapped[str] = mapped_column(String(255))
+    content_type: Mapped[str] = mapped_column(String(120))
+    file_size: Mapped[int] = mapped_column(Integer)
+    sha256: Mapped[str] = mapped_column(String(64))
+    content: Mapped[bytes] = mapped_column(LargeBinary)
+    uploaded_by: Mapped[Optional[int]] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    uploaded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+
+
+class DocumentAuditLog(Base):
+    __tablename__ = "document_audit_logs"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    document_id: Mapped[Optional[int]] = mapped_column(
+        ForeignKey("knowledge_documents.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    object_title: Mapped[str] = mapped_column(String(240))
+    actor_id: Mapped[Optional[int]] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    action: Mapped[str] = mapped_column(String(24))
+    changes: Mapped[Dict[str, Any]] = mapped_column(JSON, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+
+
 class PreRegistration(Base):
     __tablename__ = "pre_registrations"
 
@@ -480,6 +519,40 @@ class Appointment(Base):
     status: Mapped[str] = mapped_column(String(32), default="proposed")
     notes: Mapped[str] = mapped_column(Text, default="")
     created_by: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+
+
+class AppointmentSlot(Base):
+    __tablename__ = "appointment_slots"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    starts_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    duration_minutes: Mapped[int] = mapped_column(Integer, default=30)
+    mode: Mapped[str] = mapped_column(String(40), default="online")
+    location: Mapped[str] = mapped_column(String(500), default="")
+    status: Mapped[str] = mapped_column(
+        String(24), default="published", server_default="published", index=True
+    )
+    appointment_id: Mapped[Optional[int]] = mapped_column(
+        ForeignKey("appointments.id", ondelete="SET NULL"), nullable=True, unique=True
+    )
+    created_by: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+
+
+class PublicSubmission(Base):
+    __tablename__ = "public_submissions"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    kind: Mapped[str] = mapped_column(String(24), index=True)
+    name: Mapped[Optional[str]] = mapped_column(String(160), nullable=True)
+    email: Mapped[str] = mapped_column(String(320), index=True)
+    phone: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
+    institution: Mapped[Optional[str]] = mapped_column(String(16), nullable=True)
+    program: Mapped[Optional[str]] = mapped_column(String(180), nullable=True)
+    message: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    status: Mapped[str] = mapped_column(String(24), default="new", server_default="new")
+    consent_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
 
 

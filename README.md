@@ -8,7 +8,7 @@ A standalone, demo-ready university-orientation and admissions workflow based on
 - Candidate profiles, French / Tunisian Arabic / Arabizi language routing, text chat, optional voice-note transcription, and a conversation history.
 - Source-retrieval answers with passage-level citations, PostgreSQL/pgvector persistence, a local hashed multilingual-vector fallback, and an optional OpenAI-compatible chat provider.
 - Programme catalogue and management for IIT and ISB, including tuition, prerequisites, source URLs, sample-data labels, and keyword-overlap comparisons.
-- Consent-gated pre-registration, scoped academic review, interview-team questionnaire summaries, proposed appointment times, and candidate confirmation.
+- Consent-gated pre-registration, scoped academic review, sequential advisory interview prompts, submitted response reports, and candidate booking from staff-published interview slots.
 - Role-aware workspaces for IIT/ISB academic teams, interview coordinators, directors, and administrators.
 - In-app notification records, optional SMTP delivery, live database statistics, document indexing, and an admin-triggered language/retrieval evaluation suite.
 - PostgreSQL schema migration and a SQLite local-development path.
@@ -73,7 +73,10 @@ Set-Location 'D:\Testfarm\CompusAI\backend'
 ..\.venv\Scripts\python.exe -m uvicorn app.main:app --reload --env-file .env
 ```
 
-Open `http://localhost:3000`. Interactive API documentation is at
+Open `http://localhost:3000` for the public NAU website. The existing
+SmartCampus orientation workspace is available at `http://localhost:3000/workspace`;
+administrator-only public form submissions are at `/workspace/admin-inquiries`.
+Interactive API documentation is at
 `http://127.0.0.1:8000/docs`. Stop each server with `Ctrl+C` in its terminal.
 
 ### Optional: use local Ollama models
@@ -138,6 +141,24 @@ Knowledge documents are split into overlapping passages stored in `document_chun
 
 Re-index after changing `EMBEDDING_MODEL` or `EMBEDDING_DIMENSIONS` by calling `POST /api/admin/documents/reindex` as an administrator. `DELETE /api/admin/documents/{id}` removes a source and its passages. With SQLite the vectors are stored as JSON; PostgreSQL uses a pgvector column.
 
+Administrators can upload PDF or DOCX sources from the document manager or
+`POST /api/admin/documents/upload`. Each upload is stored with its document
+version and can be downloaded from the same manager. Replacing a source creates
+a new draft version and queues reindexing; the selected publication status is
+applied only after indexing succeeds. The worker starts with the API by default
+and retries failed jobs with backoff up to three attempts. Set
+`DOCUMENT_SYNC_WORKER_ENABLED=false` only when a test or controlled maintenance
+process needs to disable background processing.
+
+Uploads are limited to 10 MiB, DOCX archive expansion to 50 MiB, PDFs to 500
+pages, and extracted text to 30,000 characters. Password-protected PDFs,
+scanned documents without extractable text, and unsupported formats are
+rejected; OCR is not included. Administrator-only audit history is available
+at `GET /api/admin/documents/audit`. Production deployments must apply Alembic
+revision `0010_document_files_audit` before using file upload or audit features.
+Candidate-bookable scheduling requires `0011_appointment_slots`; running
+`alembic upgrade head` applies both additions.
+
 ## Optional integrations
 
 Set these in `backend\.env` only when you have chosen and configured the provider:
@@ -151,7 +172,11 @@ Set these in `backend\.env` only when you have chosen and configured the provide
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_FROM`, `SMTP_USE_TLS` | Email notifications |
 | `FRONTEND_ORIGINS` | Comma-separated allowed browser origins |
 
-When SMTP is not configured, notification events are stored in the candidate workspace and marked `not_configured`; they are not reported as sent. Appointment times are manually proposed and confirmed by the candidate; proposed and confirmed appointments reserve globally non-overlapping intervals, but no external calendar is connected. The evaluation endpoint `/api/admin/evaluations` is an admin-triggered smoke test, not proof of answer quality or dialect competence. It reports recall@4 and mean reciprocal rank over eight retrieval cases, checks one unanswerable question, and compares six fixed prompts per configured provider model; provider comparisons may incur charges. Without an embedding provider, retrieval uses lexical overlap over the available text instead of treating hashed demo vectors as semantic embeddings.
+The local default permits `http://localhost:3000` and `http://localhost:3001`
+to support Next.js choosing its fallback port. Set an explicit origin list for
+other environments and restart the backend after changing it.
+
+When SMTP is not configured, notification events are stored in the candidate workspace and marked `not_configured`; they are not reported as sent. Interview coordinators can propose a time to a candidate or publish open slots that candidates can book. Proposed and confirmed appointments and published slots reserve globally non-overlapping intervals; no external calendar is connected. The evaluation endpoint `/api/admin/evaluations` is an admin-triggered smoke test, not proof of answer quality or dialect competence. It reports recall@4 and mean reciprocal rank over 13 hand-written retrieval cases, checks three unanswerable questions, and compares six language-diverse prompts per configured provider model; provider comparisons may incur charges. Without an embedding provider, retrieval uses lexical overlap over the available text instead of treating hashed demo vectors as semantic embeddings.
 
 ### Local Ollama
 

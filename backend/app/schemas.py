@@ -342,6 +342,57 @@ class AppointmentInput(BaseModel):
     notes: str = Field(default="", max_length=2000)
 
 
+class AppointmentSlotInput(BaseModel):
+    starts_at: datetime
+    duration_minutes: int = Field(default=30, ge=15, le=120)
+    mode: Literal["online", "on_campus"] = "online"
+    location: str = Field(default="", max_length=500)
+
+
+class PublicAdmissionInput(BaseModel):
+    name: str = Field(min_length=2, max_length=160)
+    email: EmailStr = Field(max_length=320)
+    phone: str = Field(min_length=7, max_length=32)
+    program: str = Field(min_length=2, max_length=180)
+    institution: InstitutionName
+    consent: Literal[True]
+
+    @field_validator("name", "phone", "program")
+    @classmethod
+    def trim_public_admission_fields(cls, value: str) -> str:
+        normalized = value.strip()
+        if not normalized:
+            raise ValueError("This field cannot be blank.")
+        return normalized
+
+
+class PublicContactInput(BaseModel):
+    name: str = Field(min_length=2, max_length=160)
+    email: EmailStr = Field(max_length=320)
+    message: str = Field(min_length=10, max_length=4000)
+    consent: Literal[True]
+
+    @field_validator("name", "message")
+    @classmethod
+    def trim_public_contact_fields(cls, value: str) -> str:
+        normalized = value.strip()
+        if not normalized:
+            raise ValueError("This field cannot be blank.")
+        return normalized
+
+
+class NewsletterInput(BaseModel):
+    email: EmailStr = Field(max_length=320)
+    consent: Literal[True]
+
+
+class QuizAnswerInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    question_id: str = Field(min_length=1, max_length=80)
+    answer: Any
+
+
 class ProgramResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 

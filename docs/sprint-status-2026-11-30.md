@@ -183,19 +183,19 @@ It does not imply production readiness or institutional approval.
 
 | Task | Current status | Evidence / remaining work |
 |---|---|---|
-| SA-41/42 | Partial | Admin text-document create/read/update/publish/delete, metadata, versions, and sync-job records exist. Binary file storage and upload are not implemented. |
-| SA-44 | Missing | PDF/DOCX upload and extraction are not implemented. |
+| SA-41/42 | Done | Admin document management includes metadata, versioning, binary file storage, upload/download, indexing jobs, and audit history. |
+| SA-44 | Done | PDF/DOCX upload and text extraction are implemented with unreadable-file rejection; scanned documents still need OCR. |
 | SA-45/46 | Done | Passage chunking, multilingual embeddings, source citations, publication and expiry filters, and PostgreSQL pgvector support are present. |
-| SA-48 | Partial | Version and sync-job history exist; there is no complete field-level audit log. |
-| SA-49 | Partial | Indexing/job states are recorded, but indexing runs synchronously; there is no worker queue or automatic retry/backoff. |
-| SA-50 | Partial | Failed jobs can be retried explicitly and errors are retained; robust asynchronous retry and operational monitoring remain. |
+| SA-48 | Done | Admin audit history records document-field changes, file hashes, publication/archive/delete, and indexing-driven state changes. |
+| SA-49 | Done | A persistent background worker processes queued indexing and recovers stale jobs. |
+| SA-50 | Partial | Retry/backoff, job inspection, and manual retry are implemented; alerting, operational monitoring, and retention policy remain. |
 
 ### SA-51 — Retrieval and answer reliability
 
 | Task | Current status | Evidence / remaining work |
 |---|---|---|
 | SA-53/54/55 | Done | Published, non-expired source retrieval; hybrid lexical/vector ranking; passage citations; and an explicit no-reliable-source response. Hashed offline vectors require lexical evidence. |
-| SA-57/58 | Partial | The checked-in smoke suite covers French, English, Arabizi, Arabic script, eight retrieval cases, recall@4/MRR, and one unanswerable question. This is not a reviewed quality, fairness, or dialect benchmark; expand and validate the golden set. |
+| SA-57/58 | Partial | The checked-in smoke suite now covers French, English, Arabizi, Arabic script, 13 retrieval cases, recall@4/MRR, and three unanswerable questions, with six language-diverse prompts for configured model comparisons. It remains hand-written and is not an academically reviewed quality, fairness, or dialect benchmark. |
 | SA-32/33/34/38 | Partial | Provider/model comparison and language handling exist, but broad multi-model, dialogue, and dialect evaluation has not been completed. |
 
 ### SA-59 — Agent and orientation
@@ -214,14 +214,14 @@ It does not imply production readiness or institutional approval.
 |---|---|---|
 | SA-74 | Partial | Candidates can save/edit private drafts and explicitly submit with consent. Drafts are hidden from academic reviewers until submission. |
 | SA-70/71/72 | Done | Candidate-private drafts require explicit consent to submit; reviewers are institution-scoped and must record a manual comparison for every subject before a final decision. No automated equivalence scoring, criteria engine, or file upload. |
-| SA-75 | Done | Proposed/confirmed appointments reserve non-overlapping intervals, including concurrent proposal checks; declined slots are released. Separate interviewer/room schedules and external calendar integration remain outside the current global reservation model. |
-| SA-76 | Partial | Candidate can request an editable recap from recent chat messages, review it, and explicitly save a private draft; proposed appointments have explicit confirm/decline controls. No model-executed writes or new appointment booking. |
-| SA-78 | Partial | A basic questionnaire/summary exists; reviewed question banks, reference answers, difficulty, and scoring criteria are absent. |
-| SA-79/80 | Missing | No adaptive interview or evidence-based competency report. |
+| SA-75 | Done | Proposed/confirmed appointments and published candidate-bookable slots reserve non-overlapping intervals; concurrent schedule writes are serialized and withdrawn/declined times are released. Separate interviewer/room schedules and calendar integration remain out of scope. |
+| SA-76 | Partial | Candidate recap review/private-draft actions, proposed appointment confirmation, and explicit booking from coordinator-published slots are implemented. The model performs no writes; full conversational workflow coverage remains. |
+| SA-78 | Partial | A neutral prompt set and response-dependent follow-ups exist, but the institution has not supplied its approved question bank, reference answers, difficulty levels, or assessment criteria. |
+| SA-79/80 | Partial | Candidates complete prompts sequentially; staff see a response-only report after candidate submission. Rubric-based competency analysis and reliability flags are intentionally blocked pending institution-approved criteria. |
 
 ### Validation and release caveats
 
-- The latest backend workflow run passed **34 tests** using the default
+- The latest backend workflow run passed **41 tests** using the default
   isolated SQLite test setup; `npm run typecheck` passed.
 - A follow-up live local-Ollama smoke test verified candidate chat and recap
   generation against isolated SQLite; it is not a model-quality evaluation.

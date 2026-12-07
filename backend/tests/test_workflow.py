@@ -1,13 +1,16 @@
 import asyncio
+import hashlib
 import json
 import os
 import tempfile
 import unittest
 import uuid
+from io import BytesIO
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from unittest.mock import AsyncMock, patch
 
+from docx import Document as WordDocument
 from fastapi.testclient import TestClient
 import httpx
 from sqlalchemy import select
@@ -24,6 +27,7 @@ os.environ["DATABASE_URL"] = _test_database_url
 os.environ["APP_ENV"] = "development"
 os.environ["JWT_SECRET"] = "tests-only-secret-that-is-long-enough-123456"
 os.environ["SEED_DEMO_DATA"] = "true"
+os.environ["DOCUMENT_SYNC_WORKER_ENABLED"] = "false"
 os.environ.pop("OPENAI_API_KEY", None)
 
 from app.agent import (
@@ -35,15 +39,19 @@ from app.agent import (
     create_preregistration_recap,
 )
 from app.database import SessionLocal
+from app.document_jobs import process_document_job
 from app.main import app
+from app.evaluation import compare_configured_models
 from app.models import (
     EMBEDDING_DIMENSIONS,
     AgentPolicy,
     Appointment,
     DocumentChunk,
+    DocumentAuditLog,
     DocumentSyncJob,
     GuestSession,
     KnowledgeDocument,
+    KnowledgeDocumentFile,
     Program,
     TuitionRecord,
     User,
@@ -100,6 +108,36 @@ class WorkflowTests(unittest.TestCase):
                 "duration_minutes": duration_minutes,
             },
         )
+
+    def publish_appointment_slot(self, starts_at, duration_minutes=30):
+        return self.client.post(
+            "/api/appointment-slots",
+            headers={"Authorization": f"Bearer {self.admin_token}"},
+            json={
+                "starts_at": starts_at.isoformat(),
+                "duration_minutes": duration_minutes,
+                "mode": "online",
+                "location": "",
+            },
+        )
+
+    def process_document_job(self, job_id):
+        self.assertTrue(asyncio.run(process_document_job(job_id)))
+        with SessionLocal() as db:
+            job = db.get(DocumentSyncJob, job_id)
+            self.assertIsNotNone(job)
+            return job.status
+
+    def process_pending_document_jobs(self, action=None):
+        with SessionLocal() as db:
+            statement = select(DocumentSyncJob.id).where(
+                DocumentSyncJob.status == "pending"
+            )
+            if action is not None:
+                statement = statement.where(DocumentSyncJob.action.like(f"{action}%"))
+            job_ids = list(db.scalars(statement))
+        for job_id in job_ids:
+            self.process_document_job(job_id)
 
     def staff_token(self, email):
         result = self.client.post(
@@ -359,6 +397,105 @@ class WorkflowTests(unittest.TestCase):
                 executor.map(
                     lambda _: self.propose_appointment(candidate_id, starts_at),
                     range(2),
+                )
+            )
+        self.assertEqual(
+            sorted(response.status_code for response in responses),
+            [201, 409],
+            [response.text for response in responses],
+        )
+
+    def test_candidate_books_only_published_slots_and_slot_booking_is_idempotent(self):
+        candidate_id, candidate_headers = self.candidate_account()
+        other_candidate_id, other_candidate_headers = self.candidate_account()
+        starts_at = (utc_now() + timedelta(days=3)).replace(
+            hour=9, minute=0, second=0, microsecond=0
+        )
+        published = self.publish_appointment_slot(starts_at, duration_minutes=45)
+        self.assertEqual(published.status_code, 201, published.text)
+        slot = published.json()
+        self.assertEqual(slot["status"], "published")
+
+        visible_slots = self.client.get(
+            "/api/appointment-slots", headers=candidate_headers
+        )
+        self.assertEqual(visible_slots.status_code, 200, visible_slots.text)
+        self.assertIn(slot["id"], [item["id"] for item in visible_slots.json()])
+
+        booked = self.client.post(
+            f"/api/appointment-slots/{slot['id']}/book",
+            headers=candidate_headers,
+        )
+        self.assertEqual(booked.status_code, 201, booked.text)
+        self.assertEqual(booked.json()["appointment"]["user_id"], candidate_id)
+        self.assertEqual(booked.json()["appointment"]["status"], "confirmed")
+        self.assertEqual(booked.json()["slot"]["status"], "booked")
+
+        repeated = self.client.post(
+            f"/api/appointment-slots/{slot['id']}/book",
+            headers=candidate_headers,
+        )
+        self.assertEqual(repeated.status_code, 201, repeated.text)
+        self.assertEqual(
+            repeated.json()["appointment"]["id"], booked.json()["appointment"]["id"]
+        )
+        competing = self.client.post(
+            f"/api/appointment-slots/{slot['id']}/book",
+            headers=other_candidate_headers,
+        )
+        self.assertEqual(competing.status_code, 409, competing.text)
+        self.assertEqual(
+            self.propose_appointment(other_candidate_id, starts_at).status_code, 409
+        )
+
+        remaining = self.client.get(
+            "/api/appointment-slots", headers=candidate_headers
+        )
+        self.assertNotIn(slot["id"], [item["id"] for item in remaining.json()])
+
+    def test_published_slots_reserve_times_and_can_be_withdrawn(self):
+        candidate_id, candidate_headers = self.candidate_account()
+        starts_at = (utc_now() + timedelta(days=3)).replace(
+            hour=13, minute=0, second=0, microsecond=0
+        )
+        proposed = self.propose_appointment(candidate_id, starts_at)
+        self.assertEqual(proposed.status_code, 201, proposed.text)
+        overlapping_slot = self.publish_appointment_slot(
+            starts_at + timedelta(minutes=15)
+        )
+        self.assertEqual(overlapping_slot.status_code, 409, overlapping_slot.text)
+
+        open_slot = self.publish_appointment_slot(starts_at + timedelta(hours=2))
+        self.assertEqual(open_slot.status_code, 201, open_slot.text)
+        withdrawn = self.client.delete(
+            f"/api/appointment-slots/{open_slot.json()['id']}",
+            headers={"Authorization": f"Bearer {self.admin_token}"},
+        )
+        self.assertEqual(withdrawn.status_code, 200, withdrawn.text)
+        replacement = self.publish_appointment_slot(starts_at + timedelta(hours=2))
+        self.assertEqual(replacement.status_code, 201, replacement.text)
+
+        candidate_response = self.client.post(
+            "/api/appointment-slots",
+            headers=candidate_headers,
+            json={"starts_at": starts_at.isoformat()},
+        )
+        self.assertEqual(candidate_response.status_code, 403, candidate_response.text)
+
+    def test_concurrent_candidates_can_book_a_slot_only_once(self):
+        _, candidate_headers = self.candidate_account()
+        _, competing_headers = self.candidate_account()
+        starts_at = (utc_now() + timedelta(days=3)).replace(
+            hour=17, minute=0, second=0, microsecond=0
+        )
+        slot = self.publish_appointment_slot(starts_at)
+        self.assertEqual(slot.status_code, 201, slot.text)
+        url = f"/api/appointment-slots/{slot.json()['id']}/book"
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            responses = list(
+                executor.map(
+                    lambda headers: self.client.post(url, headers=headers),
+                    [candidate_headers, competing_headers],
                 )
             )
         self.assertEqual(
@@ -1501,7 +1638,7 @@ class WorkflowTests(unittest.TestCase):
                 program.valid_until = original_valid_until
                 db.commit()
 
-    def test_questionnaire_is_advisory_and_cannot_be_submitted_twice(self):
+    def test_questionnaire_cannot_be_shared_before_all_prompts_are_complete(self):
         token = self.candidate()
         headers = {"Authorization": f"Bearer {token}"}
         program = self.client.get("/api/programs", headers=headers).json()[0]
@@ -1511,20 +1648,123 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(quiz.status_code, 201, quiz.text)
         quiz_data = quiz.json()
         self.assertIn("Exploratory", quiz_data["interpretation"])
+        pending_staff_view = self.client.get(
+            "/api/quizzes",
+            headers={"Authorization": f"Bearer {self.admin_token}"},
+        )
+        self.assertNotIn(quiz_data["id"], [item["id"] for item in pending_staff_view.json()])
         answers = {quiz_data["questions"][0]["id"]: ["mathematics"]}
         submitted = self.client.post(
             f"/api/quizzes/{quiz_data['id']}/submit",
             headers=headers,
             json={"answers": answers},
         )
-        self.assertEqual(submitted.status_code, 200, submitted.text)
-        self.assertIn("not a knowledge or admission score", submitted.json()["summary"])
+        self.assertEqual(submitted.status_code, 409, submitted.text)
         again = self.client.post(
             f"/api/quizzes/{quiz_data['id']}/submit",
             headers=headers,
             json={"answers": answers},
         )
         self.assertEqual(again.status_code, 409)
+
+    def test_interview_adapts_follow_up_and_preserves_candidate_control(self):
+        _, headers = self.candidate_account()
+        program = self.client.get("/api/programs", headers=headers).json()[0]
+        created = self.client.post(
+            f"/api/quizzes?program_id={program['id']}", headers=headers
+        )
+        self.assertEqual(created.status_code, 201, created.text)
+        quiz_id = created.json()["id"]
+        questions = created.json()["questions"]
+        answers = {}
+
+        out_of_order = self.client.post(
+            f"/api/quizzes/{quiz_id}/responses",
+            headers=headers,
+            json={"question_id": "experience", "answer": "New to them"},
+        )
+        self.assertEqual(out_of_order.status_code, 409, out_of_order.text)
+
+        current = questions[0]
+        invalid_answer = self.client.post(
+            f"/api/quizzes/{quiz_id}/responses",
+            headers=headers,
+            json={"question_id": current["id"], "answer": ["not an offered choice"]},
+        )
+        self.assertEqual(invalid_answer.status_code, 422, invalid_answer.text)
+        first_answer = [current["options"][0]]
+        first = self.client.post(
+            f"/api/quizzes/{quiz_id}/responses",
+            headers=headers,
+            json={"question_id": current["id"], "answer": first_answer},
+        )
+        self.assertEqual(first.status_code, 200, first.text)
+        answers[current["id"]] = first_answer
+        pending_staff_view = self.client.get(
+            "/api/quizzes",
+            headers={"Authorization": f"Bearer {self.admin_token}"},
+        )
+        self.assertNotIn(quiz_id, [item["id"] for item in pending_staff_view.json()])
+        current = first.json()["next_question"]
+        self.assertEqual(current["id"], "experience")
+
+        experience = self.client.post(
+            f"/api/quizzes/{quiz_id}/responses",
+            headers=headers,
+            json={"question_id": current["id"], "answer": "New to them"},
+        )
+        self.assertEqual(experience.status_code, 200, experience.text)
+        answers[current["id"]] = "New to them"
+        current = experience.json()["next_question"]
+        self.assertEqual(current["id"], "experience_support")
+        self.assertIn("feel comfortable", current["question"])
+
+        while current is not None:
+            if current["type"] == "multi":
+                answer = [current["options"][0]]
+            elif current["type"] == "single":
+                answer = current["options"][0]
+            else:
+                answer = "I would like to discuss the learning support available."
+            response = self.client.post(
+                f"/api/quizzes/{quiz_id}/responses",
+                headers=headers,
+                json={"question_id": current["id"], "answer": answer},
+            )
+            self.assertEqual(response.status_code, 200, response.text)
+            answers[current["id"]] = answer
+            current = response.json()["next_question"]
+
+        another_candidate_headers = {
+            "Authorization": f"Bearer {self.candidate()}"
+        }
+        forbidden = self.client.post(
+            f"/api/quizzes/{quiz_id}/responses",
+            headers=another_candidate_headers,
+            json={"question_id": "motivation", "answer": "Private"},
+        )
+        self.assertEqual(forbidden.status_code, 404, forbidden.text)
+
+        submitted = self.client.post(
+            f"/api/quizzes/{quiz_id}/submit",
+            headers=headers,
+            json={"answers": answers},
+        )
+        self.assertEqual(submitted.status_code, 200, submitted.text)
+        self.assertEqual(submitted.json()["completion_score"], 100)
+        self.assertIn("not a knowledge or admission score", submitted.json()["summary"])
+        staff_view = self.client.get(
+            "/api/quizzes",
+            headers={"Authorization": f"Bearer {self.admin_token}"},
+        )
+        report = next(item for item in staff_view.json() if item["id"] == quiz_id)
+        self.assertEqual(report["answers"], answers)
+        repeated_submission = self.client.post(
+            f"/api/quizzes/{quiz_id}/submit",
+            headers=headers,
+            json={"answers": answers},
+        )
+        self.assertEqual(repeated_submission.status_code, 409)
 
     def test_staff_routes_reject_candidate_accounts(self):
         headers = {"Authorization": f"Bearer {self.candidate()}"}
@@ -1767,7 +2007,16 @@ class WorkflowTests(unittest.TestCase):
         result = self.client.post("/api/admin/evaluations", headers=headers)
         self.assertEqual(result.status_code, 200, result.text)
         evaluation = result.json()
-        self.assertEqual(len(evaluation["cases"]), 8)
+        case_ids = {case["id"] for case in evaluation["cases"]}
+        self.assertGreaterEqual(len(case_ids), 13)
+        self.assertTrue(
+            {
+                "arabizi-isb-licence",
+                "arabic-script-isb-licence",
+                "english-iit-engineering-accreditation",
+                "french-isb-licence-calendar",
+            }.issubset(case_ids)
+        )
         self.assertEqual(
             {check["metric"] for check in evaluation["checks"]},
             {
@@ -1780,17 +2029,126 @@ class WorkflowTests(unittest.TestCase):
             },
         )
         self.assertEqual(evaluation["retrieval_metrics"]["relevant_source_per_case"], 1)
-        self.assertEqual(len(evaluation["unanswerable_cases"]), 1)
+        self.assertGreaterEqual(len(evaluation["unanswerable_cases"]), 3)
         self.assertTrue(
             all("expected_source_retrieved" in case for case in evaluation["cases"])
         )
         self.assertTrue(
             all(check["passed"] for check in evaluation["checks"]),
-            evaluation["checks"],
+            {
+                "checks": evaluation["checks"],
+                "failed_cases": [
+                    case["id"]
+                    for case in evaluation["cases"]
+                    if not case["expected_source_retrieved"]
+                    or not case["retrieved_institution"]
+                ],
+            },
         )
         self.assertIn("not an academic or model-quality benchmark", evaluation["suite"])
         self.assertEqual(evaluation["retrieval_metrics"]["recall_at_4"], 1.0)
         self.assertGreater(evaluation["retrieval_metrics"]["mrr"], 0)
+
+    def test_model_comparison_covers_all_supported_language_types(self):
+        with (
+            SessionLocal() as db,
+            patch(
+                "app.evaluation.answer_with_hits",
+                new_callable=AsyncMock,
+                return_value="A grounded answer [1].",
+            ),
+        ):
+            comparison = asyncio.run(compare_configured_models(db, ["mock-model"]))
+        self.assertEqual(len(comparison), 1)
+        responses = comparison[0]["responses"]
+        self.assertEqual(len(responses), 6)
+        response_ids = {response["case"] for response in responses}
+        self.assertTrue(
+            {"arabizi-iit-prepa", "arabic-script-isb-licence"}.issubset(response_ids)
+        )
+        self.assertEqual(comparison[0]["summary"]["citation_rate"], 1.0)
+        self.assertEqual(comparison[0]["summary"]["answer_availability"], 1.0)
+
+    def test_cors_preflight_allows_configured_frontend_origins(self):
+        if os.getenv("FRONTEND_ORIGINS") is not None:
+            self.skipTest("FRONTEND_ORIGINS overrides development defaults")
+
+        for origin in ("http://localhost:3000", "http://localhost:3001"):
+            response = self.client.options(
+                "/api/news",
+                headers={
+                    "Origin": origin,
+                    "Access-Control-Request-Method": "GET",
+                },
+            )
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(response.headers["access-control-allow-origin"], origin)
+
+    def test_public_admission_submissions_require_consent_and_are_admin_only(self):
+        email = f"admission-{uuid.uuid4().hex}@example.com"
+        payload = {
+            "name": "Public Applicant",
+            "email": email,
+            "phone": "+216 70 123 456",
+            "program": "Software Engineering",
+            "institution": "IIT",
+            "consent": False,
+        }
+        rejected = self.client.post("/api/admissions", json=payload)
+        self.assertEqual(rejected.status_code, 422)
+
+        payload["consent"] = True
+        created = self.client.post("/api/admissions", json=payload)
+        self.assertEqual(created.status_code, 201, created.text)
+        self.assertEqual(created.json()["success"], True)
+        self.assertEqual(created.json()["data"], {"received": True})
+
+        _, candidate_headers = self.candidate_account()
+        forbidden = self.client.get(
+            "/api/public-submissions?kind=admission", headers=candidate_headers
+        )
+        self.assertEqual(forbidden.status_code, 403)
+
+        admin_headers = {"Authorization": f"Bearer {self.admin_token}"}
+        submissions = self.client.get(
+            "/api/public-submissions?kind=admission", headers=admin_headers
+        )
+        self.assertEqual(submissions.status_code, 200, submissions.text)
+        matching = [item for item in submissions.json()["data"] if item["email"] == email]
+        self.assertEqual(len(matching), 1)
+        deleted = self.client.delete(
+            f"/api/public-submissions/{matching[0]['id']}", headers=admin_headers
+        )
+        self.assertEqual(deleted.status_code, 200, deleted.text)
+        self.assertTrue(deleted.json()["data"]["deleted"])
+
+    def test_newsletter_subscription_is_idempotent_and_public_content_is_enveloped(self):
+        email = f"newsletter-{uuid.uuid4().hex}@example.com"
+        missing_consent = self.client.post(
+            "/api/newsletter", json={"email": email, "consent": False}
+        )
+        self.assertEqual(missing_consent.status_code, 422)
+
+        payload = {"email": email, "consent": True}
+        first = self.client.post("/api/newsletter", json=payload)
+        second = self.client.post("/api/newsletter", json=payload)
+        self.assertEqual(first.status_code, 201, first.text)
+        self.assertEqual(second.status_code, 201, second.text)
+        for path in ("/api/news", "/api/partners", "/api/public/programs"):
+            result = self.client.get(path)
+            self.assertEqual(result.status_code, 200, result.text)
+            self.assertTrue(result.json()["success"])
+            self.assertIsInstance(result.json()["data"], list)
+
+        admin_headers = {"Authorization": f"Bearer {self.admin_token}"}
+        subscriptions = self.client.get(
+            "/api/public-submissions?kind=newsletter", headers=admin_headers
+        )
+        matching = [item for item in subscriptions.json()["data"] if item["email"] == email]
+        self.assertEqual(len(matching), 1)
+        self.client.delete(
+            f"/api/public-submissions/{matching[0]['id']}", headers=admin_headers
+        )
 
     def test_document_sync_retry_persists_failures_and_is_idempotent(self):
         headers = {"Authorization": f"Bearer {self.admin_token}"}
@@ -1817,6 +2175,8 @@ class WorkflowTests(unittest.TestCase):
             for job in jobs.json()
             if job["document_id"] == document_id and job["action"] == "create"
         )
+        self.assertEqual(create_job["status"], "pending")
+        self.assertEqual(self.process_document_job(create_job["id"]), "done")
 
         not_failed = self.client.post(
             f"/api/admin/documents/jobs/{create_job['id']}/retry", headers=headers
@@ -1829,14 +2189,16 @@ class WorkflowTests(unittest.TestCase):
             job.error = "Previous indexing attempt failed."
             db.commit()
 
-        with patch("app.main.embed", new_callable=AsyncMock) as mock_embed:
+        with patch("app.document_jobs.embed", new_callable=AsyncMock) as mock_embed:
             mock_embed.side_effect = httpx.ConnectError("embedding service unavailable")
-            failed = self.client.post(
-                f"/api/admin/documents/jobs/{create_job['id']}/retry",
-                headers=headers,
-            )
-        self.assertEqual(failed.status_code, 502, failed.text)
-        failure_job = failed.json()["detail"]["job"]
+            with SessionLocal() as db:
+                job = db.get(DocumentSyncJob, create_job["id"])
+                job.status = "pending"
+                job.attempts = 0
+                db.commit()
+            self.process_document_job(create_job["id"])
+        jobs = self.client.get("/api/admin/documents/jobs", headers=headers).json()
+        failure_job = next(job for job in jobs if job["id"] == create_job["id"])
         self.assertEqual(failure_job["status"], "failed")
         self.assertEqual(failure_job["attempts"], 1)
         self.assertIn("embedding service unavailable", failure_job["error"])
@@ -1846,9 +2208,12 @@ class WorkflowTests(unittest.TestCase):
             headers=headers,
         )
         self.assertEqual(retried.status_code, 200, retried.text)
-        self.assertEqual(retried.json()["status"], "done")
-        self.assertEqual(retried.json()["attempts"], 2)
-        self.assertGreater(retried.json()["chunks"], 0)
+        self.assertEqual(retried.json()["status"], "pending")
+        self.assertEqual(self.process_document_job(create_job["id"]), "done")
+        jobs = self.client.get("/api/admin/documents/jobs", headers=headers).json()
+        completed_job = next(job for job in jobs if job["id"] == create_job["id"])
+        self.assertEqual(completed_job["attempts"], 1)
+        self.assertGreater(completed_job["chunks"], 0)
 
         deleted = self.client.delete(
             f"/api/admin/documents/{document_id}", headers=headers
@@ -1862,7 +2227,8 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(reindexed.status_code, 200, reindexed.text)
         body = reindexed.json()
         self.assertGreaterEqual(body["documents"], 1)
-        self.assertGreater(body["chunks"], body["documents"])
+        self.assertEqual(body["jobs_queued"], body["documents"])
+        self.process_pending_document_jobs("reindex")
 
         documents = self.client.get("/api/admin/documents", headers=headers).json()
         self.assertTrue(all(document["chunks"] > 0 for document in documents))
@@ -1912,6 +2278,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(created.status_code, 201, created.text)
         document_id = created.json()["id"]
         self.assertEqual(created.json()["version"], 1)
+        self.process_document_job(created.json()["job"]["id"])
 
         question = "TestGate2026 physique quantique appliquee frais"
 
@@ -1947,6 +2314,8 @@ class WorkflowTests(unittest.TestCase):
         )
         self.assertEqual(updated.status_code, 200, updated.text)
         self.assertEqual(updated.json()["version"], 2)
+        self.assertEqual(updated.json()["status"], "draft")
+        self.assertEqual(self.process_document_job(updated.json()["job"]["id"]), "done")
 
         jobs = self.client.get("/api/admin/documents/jobs", headers=headers)
         self.assertEqual(jobs.status_code, 200, jobs.text)
@@ -1956,6 +2325,156 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("create", actions)
         self.assertIn("publish", actions)
         self.assertIn("update", actions)
+
+    def test_document_upload_extracts_text_tracks_file_audit_and_queues_indexing(self):
+        headers = {"Authorization": f"Bearer {self.admin_token}"}
+        source = WordDocument()
+        source.add_heading("Official admissions information", level=1)
+        source.add_paragraph(
+            "Applicants should submit the official programme application and "
+            "contact the admissions office for confirmed requirements."
+        )
+        file_buffer = BytesIO()
+        source.save(file_buffer)
+        file_bytes = file_buffer.getvalue()
+        uploaded = self.client.post(
+            "/api/admin/documents/upload",
+            headers=headers,
+            data={
+                "title": "Official admissions information",
+                "institution": "IIT",
+                "category": "admissions",
+                "status": "published",
+                "is_sample": "false",
+            },
+            files={
+                "file": (
+                    "admissions.docx",
+                    file_bytes,
+                    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                )
+            },
+        )
+        self.assertEqual(uploaded.status_code, 201, uploaded.text)
+        body = uploaded.json()
+        self.assertEqual(body["status"], "draft")
+        self.assertEqual(body["job"]["status"], "pending")
+        self.assertEqual(body["sha256"], hashlib.sha256(file_bytes).hexdigest())
+        self.assertEqual(self.process_document_job(body["job"]["id"]), "done")
+
+        documents = self.client.get("/api/admin/documents", headers=headers).json()
+        document = next(item for item in documents if item["id"] == body["id"])
+        self.assertEqual(document["status"], "published")
+        self.assertEqual(document["file"]["filename"], "admissions.docx")
+        self.assertIn("admissions office", document["content"])
+
+        downloaded = self.client.get(
+            f"/api/admin/documents/{body['id']}/file", headers=headers
+        )
+        self.assertEqual(downloaded.status_code, 200, downloaded.text)
+        self.assertEqual(downloaded.content, file_bytes)
+        candidate_headers = {"Authorization": f"Bearer {self.candidate()}"}
+        candidate_download = self.client.get(
+            f"/api/admin/documents/{body['id']}/file", headers=candidate_headers
+        )
+        self.assertEqual(candidate_download.status_code, 403, candidate_download.text)
+        candidate_audit = self.client.get(
+            f"/api/admin/documents/audit?document_id={body['id']}",
+            headers=candidate_headers,
+        )
+        self.assertEqual(candidate_audit.status_code, 403, candidate_audit.text)
+
+        audit = self.client.get(
+            f"/api/admin/documents/audit?document_id={body['id']}",
+            headers=headers,
+        )
+        self.assertEqual(audit.status_code, 200, audit.text)
+        actions = [event["action"] for event in audit.json()]
+        self.assertIn("upload", actions)
+        self.assertIn("index_complete", actions)
+        self.assertEqual(len([event for event in audit.json() if "file" in event["changes"]]), 1)
+        with SessionLocal() as db:
+            stored = db.scalar(
+                select(KnowledgeDocumentFile).where(
+                    KnowledgeDocumentFile.document_id == body["id"]
+                )
+            )
+            self.assertEqual(stored.sha256, body["sha256"])
+            self.assertTrue(
+                db.scalar(
+                    select(DocumentAuditLog.id).where(
+                        DocumentAuditLog.document_id == body["id"]
+                    )
+                )
+            )
+
+        replacement_source = WordDocument()
+        replacement_source.add_heading("Updated official admissions information", level=1)
+        replacement_source.add_paragraph(
+            "The admissions office publishes confirmed programme requirements "
+            "and application deadlines on its official website."
+        )
+        replacement_buffer = BytesIO()
+        replacement_source.save(replacement_buffer)
+        replacement_bytes = replacement_buffer.getvalue()
+        replacement = self.client.post(
+            "/api/admin/documents/upload",
+            headers=headers,
+            data={
+                "document_id": str(body["id"]),
+                "title": "Updated official admissions information",
+                "institution": "IIT",
+                "category": "admissions",
+                "status": "draft",
+                "is_sample": "false",
+            },
+            files={
+                "file": (
+                    "admissions-v2.docx",
+                    replacement_bytes,
+                    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                )
+            },
+        )
+        self.assertEqual(replacement.status_code, 201, replacement.text)
+        replacement_body = replacement.json()
+        self.assertEqual(replacement_body["id"], body["id"])
+        self.assertEqual(replacement_body["version"], 2)
+        self.assertEqual(replacement_body["status"], "draft")
+        self.assertEqual(
+            self.process_document_job(replacement_body["job"]["id"]), "done"
+        )
+
+        replacement_download = self.client.get(
+            f"/api/admin/documents/{body['id']}/file", headers=headers
+        )
+        self.assertEqual(replacement_download.status_code, 200)
+        self.assertEqual(replacement_download.content, replacement_bytes)
+        replacement_audit = self.client.get(
+            f"/api/admin/documents/audit?document_id={body['id']}",
+            headers=headers,
+        )
+        file_changes = [
+            event["changes"]["file"]
+            for event in replacement_audit.json()
+            if "file" in event["changes"]
+        ]
+        self.assertEqual(len(file_changes), 2)
+        self.assertEqual(file_changes[0]["old"], body["sha256"])
+        self.assertEqual(
+            file_changes[0]["new"]["sha256"],
+            hashlib.sha256(replacement_bytes).hexdigest(),
+        )
+
+    def test_document_upload_rejects_unreadable_pdf(self):
+        response = self.client.post(
+            "/api/admin/documents/upload",
+            headers={"Authorization": f"Bearer {self.admin_token}"},
+            data={"title": "Unreadable PDF", "institution": "IIT"},
+            files={"file": ("unreadable.pdf", b"%PDF-not-a-valid-document", "application/pdf")},
+        )
+        self.assertEqual(response.status_code, 422, response.text)
+        self.assertIn("could not be read", response.json()["detail"].lower())
 
 
 if __name__ == "__main__":

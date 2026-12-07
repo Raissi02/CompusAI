@@ -75,14 +75,71 @@ CASES = [
         "expected_source": "IIT — Cycle préparatoire",
         "question": "شنوة شروط cycle préparatoire IIT؟",
     },
+    {
+        "id": "french-isb-licence",
+        "language": "fr",
+        "fallback": "fr",
+        "institution": "ISB",
+        "expected_source": "ISB — Licences et conditions d'admission",
+        "question": "Quelles sont les conditions pour la Licence in Business Administration à l'ISB ?",
+    },
+    {
+        "id": "arabizi-isb-licence",
+        "language": "Arabizi",
+        "fallback": "fr",
+        "institution": "ISB",
+        "expected_source": "ISB — Licences et conditions d'admission",
+        "question": "chneya les conditions admission licence Business Administration ISB?",
+    },
+    {
+        "id": "arabic-script-isb-licence",
+        "language": "Tunisian Arabic / Arabic script",
+        "fallback": "fr",
+        "institution": "ISB",
+        "expected_source": "ISB — Licences et conditions d'admission",
+        "question": "شنوة شروط admission licence business administration في ISB؟",
+    },
+    {
+        "id": "english-iit-engineering-accreditation",
+        "language": "en",
+        "fallback": "en",
+        "institution": "IIT",
+        "expected_source": "IIT — Filières ingénieur et accréditations",
+        "question": "What is the EURO-INF label for IIT's Génie Informatique engineering degree?",
+    },
+    {
+        "id": "french-isb-licence-calendar",
+        "language": "fr",
+        "fallback": "fr",
+        "institution": "ISB",
+        "expected_source": "Calendrier et dates importantes (informations publiées)",
+        "question": "Quelle est la date limite d'inscription en licence à l'ISB ?",
+    },
 ]
 
 UNANSWERABLE_CASES = [
     {
         "id": "unanswerable-australia-capital",
         "question": "Quelle est la capitale de l'Australie ?",
-    }
+    },
+    {
+        "id": "unanswerable-australia-fishing-permit",
+        "question": "How can I renew a fishing permit in Australia?",
+    },
+    {
+        "id": "unanswerable-arabic-football-result",
+        "question": "ما هي نتيجة مباراة كرة القدم الأخيرة في تونس؟",
+    },
 ]
+
+MODEL_CASE_IDS = (
+    "french-iit-prepa",
+    "english-isb-licences",
+    "arabizi-iit-prepa",
+    "tunisian-arabic-iit-prepa",
+    "arabizi-isb-licence",
+    "arabic-script-isb-licence",
+)
 
 
 async def evaluate_language_and_retrieval(db: Session) -> dict[str, Any]:
@@ -200,8 +257,9 @@ async def evaluate_language_and_retrieval(db: Session) -> dict[str, Any]:
             "relevant_source_per_case": 1,
         },
         "limitations": (
-            "Eight hand-written routing and retrieval cases and one unanswerable case do not "
-            "establish answer quality, dialect coverage, admissions accuracy, or fairness. "
+            f"{len(CASES)} hand-written routing and retrieval cases and "
+            f"{len(UNANSWERABLE_CASES)} unanswerable cases do not establish answer quality, "
+            "dialect coverage, admissions accuracy, or fairness. "
             "Load official source material and an academically reviewed evaluation set before "
             "using this for model selection."
         ),
@@ -212,7 +270,10 @@ async def compare_configured_models(db: Session, models: list[str]) -> list[dict
     comparisons: list[dict[str, Any]] = []
     for model in models[:3]:
         responses = []
-        for case in CASES[:6]:
+        model_cases = [
+            case for case in CASES if case["id"] in MODEL_CASE_IDS
+        ]
+        for case in model_cases:
             hits = await search_chunk_hits(db, case["question"])
             start = time.perf_counter()
             answer = await answer_with_hits(

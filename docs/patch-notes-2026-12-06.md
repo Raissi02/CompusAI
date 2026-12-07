@@ -9,10 +9,15 @@
 
 The release adds read-only agent tools and administrator policy controls,
 candidate orientation support, human-reviewed equivalence dossiers, private
-pre-registration drafts, appointment conflict protection, and chat-assisted
-pre-registration recaps. Candidates must review and explicitly save drafts;
-submission remains a separate consent-gated action. The model has no workflow
-write tools.
+pre-registration drafts, candidate booking from coordinator-published
+appointment slots, and chat-assisted pre-registration recaps. Candidates must
+review and explicitly save drafts; submission remains a separate consent-gated
+action. The model has no workflow write tools.
+
+Follow-up implementation adds versioned PDF/DOCX source uploads, extraction,
+queued indexing with retries, document audit history, and a sequential
+non-scored interview flow. Institution-approved interview rubrics remain an
+external prerequisite.
 
 Ollama native chat requests now disable streaming because the backend expects
 one JSON response, not newline-delimited streaming output. The recap parser
@@ -25,9 +30,10 @@ and broader security reviews are outstanding.
 
 ## Verification completed
 
-- Backend workflow suite: **34 tests passed**, including regression tests for
-  Ollama non-streaming requests and extra output following a valid recap JSON
-  object.
+- Backend workflow suite: **41 tests passed**, including document upload,
+  replacement/versioning, appointment slot booking and conflicts, adaptive
+  follow-ups, response privacy, expanded multilingual evaluation cases, and
+  regressions for Ollama non-streaming and recap parsing.
 - Frontend typecheck: `npm run typecheck` passed.
 - Production frontend build: `npm run build` passed in an isolated source copy
   with freshly installed dependencies; the active app output was not touched.
@@ -39,8 +45,9 @@ and broader security reviews are outstanding.
   candidate chat and recap generation using isolated SQLite. This is not a
   model-quality evaluation; live function calling remains unverified.
 - PostgreSQL/pgvector compatibility and migrations through
-  `0009_equivalence_dossiers` were verified. The latest 34-test workflow suite
-  was not rerun against PostgreSQL.
+  `0009_equivalence_dossiers` were previously verified. New migrations
+  `0010_document_files_audit` and `0011_appointment_slots` have not yet been
+  applied to the configured PostgreSQL database or validated there.
 - Visiora SA-76 was moved to **In review**. The task view exposed no proof
   submission control; the evidence is documented here and in the implementation
   handover.
@@ -59,12 +66,14 @@ and broader security reviews are outstanding.
 
 ### Documents and indexing
 
-- **SA-44 — Missing:** binary document upload, durable file storage, and
-  PDF/DOCX text extraction with unreadable-file handling.
-- **SA-48 — Partial:** add a complete field-level audit history; current
-  document versions and sync-job records are not a full audit log.
-- **SA-49/50 — Partial:** replace synchronous/manual indexing and retry with a
-  background worker, automatic retry/backoff, and operational monitoring.
+- **SA-44 — Implemented:** versioned PDF/DOCX upload and database-backed file
+  storage, text extraction, authenticated download, and unreadable-file
+  rejection. Scanned PDFs require OCR, which is not included.
+- **SA-48 — Implemented:** admin audit history tracks document field changes,
+  file hashes, publication, deletion, and indexing-driven state changes.
+- **SA-49/50 — Implemented:** persistent background indexing, stale-job
+  recovery, automatic retry/backoff, job inspection, and manual retry. External
+  alerting/operational monitoring and source-data retention policy remain.
 
 ### Agent and orientation
 
@@ -74,19 +83,24 @@ and broader security reviews are outstanding.
 - **SA-66 — Partial:** validate recommendation relevance with candidates and
   advisers; improve guided information collection.
 - Live provider function-calling and multi-model evaluation remain unverified.
-  Expand the reviewed French, English, Arabizi, Arabic-script, ambiguous, and
-  unanswerable evaluation sets; assess quality and fairness.
+  The smoke set now contains 13 French, English, Arabizi, and Arabic-script
+  retrieval cases, three unanswerable prompts, and six language-diverse prompts
+  for configured model comparisons. Have advisers review/expand the golden set
+  and assess quality and fairness before using it for model selection.
 
 ### Candidate workflows and interview
 
-- **SA-76 — Partial:** current recap preview, explicit private-draft save, and
-  confirm/decline actions for coordinator-proposed appointments are implemented.
-  Full conversational follow-up/questioning and any new appointment-booking
-  workflow remain out of scope; the model performs no writes.
-- **SA-78 — Partial:** define a reviewed question bank, reference answers,
-  difficulty levels, and scoring criteria.
-- **SA-79/80 — Missing:** build the adaptive interview and an evidence-based
-  competency report after the institution approves assessment criteria.
+- **SA-76 — Partial:** recap preview, explicit private-draft save,
+  confirm/decline of proposed appointments, and candidate booking from
+  coordinator-published slots are implemented. The model performs no writes.
+- **SA-78 — Partial:** the existing neutral question set and response-dependent
+  follow-ups are in place. The approved question bank, reference answers,
+  difficulty levels, and rubric still need institutional review.
+- **SA-79 — Partial:** candidates now answer sequential prompts with neutral
+  follow-up branching. **SA-80 — Partial:** staff receive a candidate-authored
+  response report after submission, without inferred strengths, weaknesses,
+  reliability flags, or competence scores. A criteria-based competency report
+  remains blocked until the institution supplies approved assessment criteria.
 - Separate interviewer/room schedules and external calendar integration are
   not implemented.
 

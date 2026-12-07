@@ -10,3 +10,5 @@ python-multipart>=0.0.20,<1
 httpx>=0.28,<1
 typing_extensions>=4.12
 eval-type-backport>=0.2,<0.3
+pypdf>=5,<7
+python-docx>=1.1,<2

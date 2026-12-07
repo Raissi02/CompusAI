@@ -174,6 +174,17 @@ export interface Appointment {
   notes: string;
 }
 
+export interface AppointmentSlot {
+  id: number;
+  starts_at: string;
+  duration_minutes: number;
+  mode: "online" | "on_campus";
+  location: string;
+  status: "published" | "booked" | "cancelled";
+  appointment_id: number | null;
+  created_at: string;
+}
+
 export interface QuestionnaireQuestion {
   id: string;
   category: string;
@@ -197,6 +208,48 @@ export interface CandidateRecord {
   user: User;
   profile: Profile | null;
   preregistrations: Registration[];
+}
+
+export type ApiEnvelope<T> =
+  | { success: true; data: T; error: null }
+  | { success: false; data: null; error: { code: string; message: string } };
+
+export interface PublicProgram {
+  id: number;
+  code: string;
+  institution: "IIT" | "ISB";
+  title: string;
+  level: string;
+  summary: string;
+  is_sample: boolean;
+}
+
+export interface PublicNewsItem {
+  id: number;
+  institution: "IIT" | "ISB";
+  title: string;
+  summary: string;
+  url: string;
+  published_at: string;
+}
+
+export interface PublicPartner {
+  name: string;
+  url: string | null;
+}
+
+export interface PublicSubmissionRecord {
+  id: number;
+  kind: "admission" | "contact" | "newsletter";
+  name: string | null;
+  email: string;
+  phone: string | null;
+  institution: "IIT" | "ISB" | null;
+  program: string | null;
+  message: string | null;
+  status: string;
+  consent_at: string;
+  created_at: string;
 }
 
 const API_URL = (process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
@@ -244,15 +297,59 @@ export async function api<T>(
     data = raw;
   }
   if (!response.ok) {
-    const detail =
-      typeof data === "object" && data !== null && "detail" in data
-        ? String((data as { detail: unknown }).detail)
-        : typeof data === "string" && data
-          ? data
-          : `Request failed with status ${response.status}.`;
-    throw new ApiError(detail, response.status);
+    throw new ApiError(errorMessage(data, response.status), response.status);
+  }
+  if (isRecord(data) && data.success === false) {
+    const error = isRecord(data.error) ? data.error : null;
+    throw new ApiError(
+      typeof error?.message === "string" ? error.message : "The request was not successful.",
+      response.status,
+    );
+  }
+  if (isRecord(data) && data.success === true && "data" in data) {
+    return data.data as T;
   }
   return data as T;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function errorMessage(data: unknown, status: number): string {
+  if (isRecord(data) && "detail" in data) return String(data.detail);
+  if (isRecord(data) && isRecord(data.error) && typeof data.error.message === "string") {
+    return data.error.message;
+  }
+  if (typeof data === "string" && data) return data;
+  return `Request failed with status ${status}.`;
+}
+
+export async function apiBlob(path: string): Promise<Blob> {
+  const headers = new Headers();
+  const authToken = typeof window !== "undefined" ? sessionStorage.getItem("smartcampus_token") : null;
+  if (authToken) headers.set("Authorization", `Bearer ${authToken}`);
+
+  let response: Response;
+  try {
+    response = await fetch(`${API_URL}${path}`, { headers, cache: "no-store" });
+  } catch {
+    throw new ApiError(
+      `Could not connect to the API at ${API_URL}. Check that the backend is running.`,
+      0,
+    );
+  }
+  if (!response.ok) {
+    const raw = await response.text();
+    let data: unknown;
+    try {
+      data = raw ? JSON.parse(raw) : null;
+    } catch {
+      data = raw;
+    }
+    throw new ApiError(errorMessage(data, response.status), response.status);
+  }
+  return response.blob();
 }
 
 export const jsonBody = (value: unknown) => JSON.stringify(value);

@@ -11,10 +11,12 @@ depends_on = None
 
 
 def upgrade() -> None:
-    op.add_column(
-        "candidate_profiles",
-        sa.Column("diploma", sa.String(length=120), server_default="", nullable=False),
-    )
+    columns = {column["name"] for column in sa.inspect(op.get_bind()).get_columns("candidate_profiles")}
+    if "diploma" not in columns:
+        op.add_column(
+            "candidate_profiles",
+            sa.Column("diploma", sa.String(length=120), server_default="", nullable=False),
+        )
 
 
 def downgrade() -> None:

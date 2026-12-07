@@ -73,7 +73,8 @@ access, and do not let it create its own tools or run an open-ended agent loop.
   records. Recheck permissions and validate arguments on every tool call; model
   output is untrusted input.
 - **Human adviser:** make final admission and equivalence decisions, resolve
-  ambiguous or unsupported cases, and review interview competency reports.
+  ambiguous or unsupported cases, and interpret candidate interview responses
+  under institution-approved criteria.
 
 ### Write-action and evidence policy
 
@@ -135,8 +136,8 @@ can be explicitly confirmed or declined. These controls call authenticated
 workflow APIs, which recheck candidate ownership, programme validity, draft
 state, and appointment status before changing state. The language model has no
 write tools, does not submit applications, and cannot confirm an appointment
-on the candidate's behalf. Creating or proposing appointment slots remains a
-coordinator action.
+on the candidate's behalf. Coordinators can publish bookable appointment slots
+or propose a specific time to a candidate.
 
 ## API groups
 
@@ -148,31 +149,65 @@ available at `/docs`.
 | Health | `GET /health` | Public |
 | Authentication | `POST /auth/register`, `POST /auth/login`, `GET /auth/me` | Register/login public; `me` authenticated |
 | Catalogue | `GET /programs`, `POST /programs`, `PUT /programs/{id}`, `DELETE /programs/{id}` | Read authenticated; writes administrator-only |
+| Public website | `GET /public/programs`, `GET /news`, `GET /partners` | Public; programme feed excludes samples, inactive, unpublished, and expired records |
+| Public forms | `POST /admissions`, `POST /contact`, `POST /newsletter` | Public; explicit consent required |
+| Public submissions | `GET/DELETE /public-submissions` and `/public-submissions/{id}` | Administrator-only review and deletion |
 | Candidate | `GET/PUT /profile`, `POST /recommendations` | Candidate |
 | Conversations | `POST /conversations`, `GET /conversations`, `POST /conversations/{id}/messages`, `POST /conversations/{id}/preregistration-recap` | Candidate |
 | Guest chat | `POST /guest/sessions`, `GET /guest/sessions/{id}`, `POST /guest/sessions/{id}/messages` | Session token for existing guest sessions |
 | Pre-registration | `POST/GET /preregistrations`, `PUT /preregistrations/{id}/draft`, `POST /preregistrations/{id}/submit`, `PATCH /preregistrations/{id}` | Candidate-owned drafts and submissions; review role and institution-scoped |
 | Equivalence dossiers | `POST/GET /equivalence-dossiers`, `PUT /equivalence-dossiers/{id}`, `POST /equivalence-dossiers/{id}/submit`, `PATCH /equivalence-dossiers/{id}/review` | Candidate-owned drafts/submissions; academic review scoped to institution; administrators can review globally |
-| Questionnaire | `POST /quizzes`, `POST /quizzes/{id}/submit`, `GET /quizzes` | Candidate |
-| Appointments | `POST/GET /appointments`, `PATCH /appointments/{id}` | Candidate and authorized staff actions |
+| Interview preparation | `POST /quizzes`, `POST /quizzes/{id}/responses`, `POST /quizzes/{id}/submit`, `GET /quizzes` | Candidate; staff see submitted responses only |
+| Appointments | `POST/GET /appointments`, `PATCH /appointments/{id}` | Candidate-owned appointments; interviewer/admin can propose |
+| Appointment slots | `GET/POST /appointment-slots`, `POST /appointment-slots/{id}/book`, `DELETE /appointment-slots/{id}` | Candidates view/book; interviewer/admin publish/withdraw |
 | Staff | `GET /staff/candidates`, `GET /staff/conversations/{candidate_id}`, `GET /stats` | Staff; academic access is institution-scoped |
 | Notifications | `GET /notifications` | Authenticated user, own records |
 | Admin users | `GET/POST /admin/users` | Administrator |
 | Agent policy | `GET/PUT /admin/agent-policy`, `GET /admin/agent-policy/audit` | Administrator |
-| Admin documents | `GET/POST /admin/documents`, `PUT/DELETE /admin/documents/{id}`, `POST /admin/documents/{id}/publish` | Administrator |
-| Document jobs | `GET /admin/documents/jobs`, `POST /admin/documents/jobs/{id}/retry`, `POST /admin/documents/reindex` | Administrator |
+| Admin documents | `GET/POST /admin/documents`, `POST /admin/documents/upload`, `GET /admin/documents/{id}/file`, `PUT/DELETE /admin/documents/{id}`, `POST /admin/documents/{id}/publish`, `POST /admin/documents/{id}/archive` | Administrator |
+| Document jobs and audit | `GET /admin/documents/jobs`, `POST /admin/documents/jobs/{id}/retry`, `POST /admin/documents/reindex`, `GET /admin/documents/audit` | Administrator |
 | Evaluation | `POST /admin/evaluations` | Administrator |
 | Audio | `POST /audio/transcribe` | Authenticated user; configured transcription provider required |
 
+New public website endpoints use `{success, data, error}` envelopes, which the
+frontend API client unwraps. Legacy workflow endpoints retain their existing
+response shapes. The news endpoint currently returns an empty list because no
+news-management source is configured; partner names are the list supplied for
+the redesign.
+
+Public admissions, contact, and newsletter requests are stored in the
+`public_submissions` table only after explicit consent. Administrators can
+review and delete records in `/workspace/admin-inquiries`. No automatic
+retention period is configured; the institution must define one before using
+these forms in production.
+
+Uploaded PDF and DOCX files are stored as versioned source files. Replacing a
+file creates a new draft version; indexing must succeed before a requested
+publication status is applied. Uploads are limited to 10 MiB, DOCX expansion
+to 50 MiB, PDFs to 500 pages, and extracted content to 30,000 characters.
+Password-protected files and scanned documents without extractable text are
+rejected; OCR is not provided. The background indexing worker is enabled by
+default and retries failed jobs with backoff up to three attempts.
+`DOCUMENT_SYNC_WORKER_ENABLED=false` is intended for deterministic tests.
+Apply Alembic revision `0010_document_files_audit` before deploying these
+tables. SQLite development startup uses `create_all()`; this is not a
+production migration strategy.
+
 ### Appointment scheduling (SA-75)
 
-Appointment proposals require a timezone-aware future start time. Proposed and
-confirmed appointments reserve their full duration in the shared schedule;
-overlapping proposals return `409`, while adjacent intervals are allowed.
-Declining a proposal releases the interval. Conflict checks are serialized
-across concurrent proposals. This preserves the existing global reservation
-policy; separate parallel schedules per interviewer or room are not modeled.
-No external calendar integration is connected.
+Appointment proposals and published slots require a timezone-aware future
+start time. Proposed appointments, confirmed appointments, and open published
+slots reserve their full duration in the shared schedule; overlapping requests
+return `409`, while adjacent intervals are allowed. Candidates see only future
+published slots and booking converts the selected slot into a confirmed
+appointment. Repeating the same booking is idempotent; another candidate
+cannot book a reserved slot. Coordinators can withdraw only unbooked slots.
+Conflict checks serialize schedule writes. This preserves the existing global
+reservation policy; separate parallel schedules per interviewer or room are
+not modeled. No external calendar integration is connected.
+The slot table is introduced by Alembic revision `0011_appointment_slots`.
+Public form submissions are introduced by Alembic revision
+`0012_public_submissions`.
 
 ### Equivalence dossiers (SA-70/71/72)
 
@@ -190,6 +225,20 @@ decisions require a recorded comparison for every submitted subject. This is a
 human-reviewed dossier workflow only: the system does not calculate
 equivalency scores, recommend a decision, or apply institution-approved
 equivalence criteria. Binary evidence uploads are not implemented.
+
+### Advisory interview flow (SA-78/79/80)
+
+Candidates answer interview-preparation prompts sequentially. Their response to
+the experience question selects a neutral clarification prompt; it does not
+affect eligibility or a score. Candidates explicitly submit before staff can
+see responses. The staff view reports the candidate's answers by prompt and
+category without inferring strengths, weaknesses, or unreliable responses.
+Completion percentage measures answered prompts only.
+
+The institution has not supplied an approved question bank, reference answers,
+difficulty levels, or assessment criteria. Those rubric-dependent features and
+any competency report remain blocked pending institutional review; the current
+flow is a structured interview aid, not an assessment engine.
 
 ### Catalogue filters
 
