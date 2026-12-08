@@ -322,6 +322,98 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("publish", actions)
         self.assertIn("update", actions)
 
+    def test_equivalence_dossier_and_human_review(self):
+        candidate_token = self.candidate()
+        candidate_headers = {"Authorization": f"Bearer {candidate_token}"}
+        program = next(
+            item for item in self.client.get("/api/programs", headers=candidate_headers).json()
+            if item["institution"] == "IIT"
+        )
+        created = self.client.post(
+            "/api/equivalences",
+            headers=candidate_headers,
+            json={
+                "program_id": program["id"],
+                "source_institution": "Previous University",
+                "source_program": "Computer Science Licence",
+                "subject_comparisons": [
+                    {"source_subject": "Algorithms", "target_subject": "Software Engineering", "result": "compare"}
+                ],
+            },
+        )
+        self.assertEqual(created.status_code, 201, created.text)
+        dossier_id = created.json()["id"]
 
-if __name__ == "__main__":
-    unittest.main()
+        iit_headers = {"Authorization": f"Bearer {self.staff_token('demo.iit@smartcampus.example.com')}"}
+        reviewed = self.client.patch(
+            f"/api/equivalences/{dossier_id}",
+            headers=iit_headers,
+            json={"status": "approved", "report": "Subject comparison reviewed by a human academic adviser."},
+        )
+        self.assertEqual(reviewed.status_code, 200, reviewed.text)
+        self.assertEqual(reviewed.json()["status"], "approved")
+
+    def test_structured_interview_assessment_is_human_assessed(self):
+        candidate_token = self.candidate()
+        candidate_headers = {"Authorization": f"Bearer {candidate_token}"}
+        program = self.client.get("/api/programs", headers=candidate_headers).json()[0]
+        candidate_user = self.client.get("/api/auth/me", headers=candidate_headers).json()
+        quiz = self.client.post(f"/api/quizzes?program_id={program['id']}", headers=candidate_headers)
+        self.assertEqual(quiz.status_code, 201, quiz.text)
+
+        interviewer_headers = {"Authorization": f"Bearer {self.staff_token('demo.interviewer@smartcampus.example.com')}"}
+        assessed = self.client.post(
+            "/api/interviews/assessments",
+            headers=interviewer_headers,
+            json={
+                "candidate_id": candidate_user["id"],
+                "program_id": program["id"],
+                "quiz_id": quiz.json()["id"],
+                "strengths": ["Clear motivation"],
+                "weaknesses": ["Needs to clarify prior experience"],
+                "unreliable_answers": [],
+                "recommendation": "Continue to a human interview and verify details.",
+            },
+        )
+        self.assertEqual(assessed.status_code, 201, assessed.text)
+        self.assertEqual(assessed.json()["status"], "human_assessed")
+
+    def test_agent_tool_allowlist_and_candidate_confirmation(self):
+        candidate_token = self.candidate()
+        headers = {"Authorization": f"Bearer {candidate_token}"}
+        forbidden_tool = self.client.post(
+            "/api/agent/tools/delete_user",
+            headers=headers,
+            json={"user_id": 999},
+        )
+        self.assertEqual(forbidden_tool.status_code, 404)
+
+        programmes = self.client.post(
+            "/api/agent/tools/list_programs",
+            headers=headers,
+            json={},
+        )
+        self.assertEqual(programmes.status_code, 200, programmes.text)
+        self.assertIn("result", programmes.json())
+
+    def test_appointment_overlap_is_rejected(self):
+        candidate_token = self.candidate()
+        candidate_headers = {"Authorization": f"Bearer {candidate_token}"}
+        candidate = self.client.get("/api/auth/me", headers=candidate_headers).json()
+        interviewer_headers = {"Authorization": f"Bearer {self.staff_token('demo.interviewer@smartcampus.example.com')}"}
+        starts_at = "2030-01-15T10:00:00+00:00"
+        first = self.client.post(
+            "/api/appointments",
+            headers=interviewer_headers,
+            json={"candidate_id": candidate["id"], "starts_at": starts_at,
+                  "duration_minutes": 60, "mode": "online", "location": "Teams"},
+        )
+        self.assertEqual(first.status_code, 201, first.text)
+
+        overlap = self.client.post(
+            "/api/appointments",
+            headers=interviewer_headers,
+            json={"candidate_id": candidate["id"], "starts_at": "2030-01-15T10:30:00+00:00",
+                  "duration_minutes": 30, "mode": "online", "location": "Teams"},
+        )
+        self.assertEqual(overlap.status_code, 409)

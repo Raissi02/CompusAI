@@ -1,0 +1,230 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>SmartCampus AI — Visiora Traceability Report</title>
+  <style>
+    :root {
+      --ink:#18231d; --muted:#667269; --green:#1f6b43; --green-2:#eaf4ee;
+      --gold:#a56510; --gold-2:#fff4de; --red:#9c3d3d; --red-2:#fbeaea;
+      --blue:#3e6c99; --blue-2:#edf4fa; --line:#dde5df; --paper:#fff;
+      --bg:#f4f7f4;
+    }
+    * { box-sizing:border-box; }
+    html { scroll-behavior:smooth; }
+    body { margin:0; font-family:Inter,Segoe UI,Arial,sans-serif; color:var(--ink); background:var(--bg); }
+    header { background:linear-gradient(125deg,#153d2a,#246e49); color:white; padding:48px 24px 42px; }
+    .wrap { max-width:1180px; margin:auto; }
+    .eyebrow { text-transform:uppercase; letter-spacing:.14em; font-size:12px; opacity:.78; font-weight:700; }
+    h1 { margin:10px 0 8px; font-size:clamp(32px,5vw,56px); line-height:1.02; }
+    .subtitle { margin:0; max-width:760px; color:#dbece3; font-size:17px; line-height:1.6; }
+    nav { position:sticky; top:0; z-index:20; background:rgba(255,255,255,.96); border-bottom:1px solid var(--line); backdrop-filter:blur(12px); }
+    nav .wrap { display:flex; gap:6px; padding:8px 16px; overflow:auto; }
+    nav a { color:var(--ink); text-decoration:none; font-size:13px; font-weight:700; white-space:nowrap; padding:9px 12px; border-radius:8px; }
+    nav a:hover { background:var(--green-2); color:var(--green); }
+    main { padding:28px 16px 70px; }
+    section { scroll-margin-top:70px; margin-bottom:24px; }
+    .card { background:var(--paper); border:1px solid var(--line); border-radius:16px; padding:24px; box-shadow:0 8px 30px rgba(31,68,46,.05); }
+    h2 { margin:0 0 18px; font-size:28px; }
+    h3 { margin:22px 0 10px; font-size:19px; }
+    p, li { line-height:1.62; }
+    .lead { color:var(--muted); font-size:16px; }
+    .grid { display:grid; grid-template-columns:repeat(12,1fr); gap:14px; }
+    .span-4 { grid-column:span 4; } .span-6 { grid-column:span 6; } .span-8 { grid-column:span 8; } .span-12 { grid-column:span 12; }
+    .metric { border:1px solid var(--line); border-radius:13px; padding:18px; background:#fbfdfb; }
+    .metric b { display:block; font-size:32px; color:var(--green); }
+    .metric span { color:var(--muted); font-size:13px; }
+    .status { display:inline-flex; align-items:center; border-radius:999px; padding:5px 9px; font-size:12px; font-weight:800; }
+    .done { background:#e5f3ea; color:#1d6841; } .partial { background:var(--gold-2); color:var(--gold); } .missing { background:var(--red-2); color:var(--red); }
+    table { width:100%; border-collapse:collapse; font-size:14px; }
+    th { background:#eef3ef; text-align:left; padding:11px 10px; border-bottom:1px solid var(--line); }
+    td { vertical-align:top; padding:11px 10px; border-bottom:1px solid var(--line); line-height:1.48; }
+    tr:last-child td { border-bottom:0; }
+    .id { color:var(--green); font-weight:800; white-space:nowrap; }
+    .role { display:flex; gap:12px; align-items:flex-start; border-top:1px solid var(--line); padding:13px 0; }
+    .role:first-child { border-top:0; }
+    .role-icon { width:38px; height:38px; flex:0 0 38px; border-radius:10px; background:var(--green-2); display:grid; place-items:center; font-weight:800; color:var(--green); }
+    .role strong { display:block; margin-bottom:3px; }
+    .role span { color:var(--muted); font-size:14px; }
+    .layout-box { border:1px solid var(--line); border-radius:12px; padding:15px; background:#fbfdfb; }
+    .layout-box strong { color:var(--green); }
+    .layout-box ul { margin:8px 0 0; padding-left:18px; }
+    .gap { display:flex; gap:12px; align-items:flex-start; padding:10px 0; border-bottom:1px solid var(--line); }
+    .gap:last-child { border-bottom:0; }
+    .gap-num { width:28px; height:28px; border-radius:50%; background:var(--red-2); color:var(--red); display:grid; place-items:center; font-weight:800; flex:none; }
+    .flow { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
+    .flow span { background:var(--green-2); border:1px solid #bdd4c5; color:#245738; border-radius:9px; padding:9px 11px; font-size:13px; font-weight:700; }
+    .arrow { color:var(--muted) !important; background:none !important; border:0 !important; padding:2px !important; }
+    .filters { display:flex; flex-wrap:wrap; gap:8px; margin-bottom:14px; }
+    .filter { border:1px solid var(--line); background:white; color:var(--ink); border-radius:999px; padding:8px 12px; cursor:pointer; font-weight:700; }
+    .filter.active { background:var(--green); border-color:var(--green); color:white; }
+    .task-row.hidden { display:none; }
+    .warning { padding:14px 16px; background:var(--blue-2); border-left:4px solid var(--blue); border-radius:8px; color:#35566f; }
+    footer { padding:26px 16px; text-align:center; color:var(--muted); font-size:13px; }
+    @media (max-width:800px) {
+      .span-4,.span-6,.span-8 { grid-column:span 12; }
+      header { padding:34px 18px; }
+      .card { padding:18px; }
+      table { display:block; overflow-x:auto; white-space:nowrap; }
+    }
+  </style>
+</head>
+<body>
+<header>
+  <div class="wrap">
+    <div class="eyebrow">Visiora backlog traceability</div>
+    <h1>SmartCampus AI</h1>
+    <p class="subtitle">Project status, system layout, user roles, and required backlog evidence — focused on what was built and what still remains.</p>
+  </div>
+</header>
+
+<nav aria-label="Report sections">
+  <div class="wrap">
+    <a href="#overview">Overview</a><a href="#layout">Layout</a><a href="#actors">Actors</a>
+    <a href="#sprint1">Socle Technique</a><a href="#sprint2">Services &amp; AI</a><a href="#gaps">Remaining gaps</a>
+  </div>
+</nav>
+
+<main class="wrap">
+  <section id="overview">
+    <div class="card">
+      <h2>Project overview</h2>
+      <p class="lead">SmartCampus AI is a decision-support platform for university candidates and admissions teams. It combines institutional knowledge, candidate profiles, pre-registration, human academic review, interview preparation, and role-based staff workspaces.</p>
+      <div class="grid">
+        <div class="metric span-4"><b>53</b><span>Visiora tasks reviewed across two sprints</span></div>
+        <div class="metric span-4"><b>12</b><span>Tasks verified as Done in repository code</span></div>
+        <div class="metric span-4"><b>29</b><span>Tasks partially implemented</span></div>
+        <div class="metric span-4"><b>12</b><span>Tasks missing meaningful implementation</span></div>
+        <div class="metric span-4"><b>6</b><span>Defined actors and user roles</span></div>
+        <div class="metric span-4"><b>0/53</b><span>Marked Done on the Visiora board</span></div>
+      </div>
+      <p class="warning"><strong>Important:</strong> the assistant supports orientation; it does not replace admissions decisions. Equivalence decisions, eligibility, and final admissions remain with authorized academic staff.</p>
+    </div>
+  </section>
+
+  <section id="layout">
+    <div class="card">
+      <h2>Project layout</h2>
+      <div class="grid">
+        <div class="layout-box span-6"><strong>Frontend — Next.js / React</strong><ul><li><code>app/page.tsx</code>: candidate and staff workspaces</li><li><code>app/layout.tsx</code>: global layout and theme</li><li><code>components/</code>: reusable UI and animations</li><li><code>lib/api.ts</code>: API client and authentication</li></ul></div>
+        <div class="layout-box span-6"><strong>Backend — FastAPI / Python</strong><ul><li><code>backend/app/main.py</code>: routes and workflows</li><li><code>models.py</code>: database entities</li><li><code>schemas.py</code>: request validation</li><li><code>security.py</code>: JWT and passwords</li></ul></div>
+        <div class="layout-box span-6"><strong>AI and knowledge — RAG</strong><ul><li><code>rag.py</code>: chunking, embeddings, retrieval, citations</li><li><code>seed.py</code>: demo programmes and documents</li><li>Ollama or OpenAI-compatible provider</li></ul></div>
+        <div class="layout-box span-6"><strong>Data and tests</strong><ul><li>SQLite for local development</li><li>PostgreSQL + pgvector supported but not live-provisioned</li><li><code>backend/tests/test_workflow.py</code>: integration tests</li><li><code>backend/migrations/</code>: Alembic migrations</li></ul></div>
+      </div>
+      <h3>Information flow</h3>
+      <div class="flow"><span>Next.js UI</span><span class="arrow">→</span><span>FastAPI</span><span class="arrow">→</span><span>JWT / roles</span><span class="arrow">→</span><span>SQLite or PostgreSQL</span></div>
+      <div class="flow" style="margin-top:8px"><span>Candidate question</span><span class="arrow">→</span><span>Language + retrieval</span><span class="arrow">→</span><span>Knowledge chunks</span><span class="arrow">→</span><span>LLM</span><span class="arrow">→</span><span>Cited answer</span></div>
+    </div>
+  </section>
+
+  <section id="actors">
+    <div class="card">
+      <h2>Actors and responsibilities</h2>
+      <div class="role"><div class="role-icon">V</div><div><strong>Visitor / guest</strong><span>Uses chat without an account; temporary conversation memory and guest limits apply.</span></div></div>
+      <div class="role"><div class="role-icon">C</div><div><strong>Candidate</strong><span>Registers, creates a profile, explores programmes, chats, submits pre-registration, and responds to interview proposals.</span></div></div>
+      <div class="role"><div class="role-icon">I</div><div><strong>IIT academic adviser</strong><span>Reviews and updates candidate requests belonging to IIT programmes.</span></div></div>
+      <div class="role"><div class="role-icon">S</div><div><strong>ISB academic adviser</strong><span>Reviews and updates candidate requests belonging to ISB programmes.</span></div></div>
+      <div class="role"><div class="role-icon">T</div><div><strong>Interview coordinator</strong><span>Reviews interview information and proposes available meeting times.</span></div></div>
+      <div class="role"><div class="role-icon">A</div><div><strong>Platform administrator</strong><span>Manages users, programme catalogue, knowledge documents, indexing, and system evaluations.</span></div></div>
+    </div>
+  </section>
+
+  <section id="sprint1">
+    <div class="card">
+      <h2>Socle Technique — 9–22 Nov 2026</h2>
+      <p class="lead">Foundation sprint: architecture, database, authentication, frontend/backend setup, conversational memory, and LLM integration.</p>
+      <p><span class="status done">9 Done</span> &nbsp; <span class="status partial">16 Partial</span> &nbsp; <span class="status missing">0 Missing</span></p>
+
+      <h3>Key implementation evidence</h3>
+      <table>
+        <thead><tr><th>Task</th><th>Requirement</th><th>Status</th><th>What was done</th></tr></thead>
+        <tbody>
+          <tr class="task-row" data-status="done"><td class="id">SA-7</td><td>Initialize Backend</td><td><span class="status done">Done</span></td><td>FastAPI application, Swagger API, CORS, startup, database initialization and seed data.</td></tr>
+          <tr class="task-row" data-status="done"><td class="id">SA-8</td><td>Initialize Frontend</td><td><span class="status done">Done</span></td><td>Next.js and role-aware candidate/staff interfaces with API integration.</td></tr>
+          <tr class="task-row" data-status="done"><td class="id">SA-9</td><td>Local environment and demo data</td><td><span class="status done">Done</span></td><td>README, environment templates, virtual environment, npm scripts and demo accounts.</td></tr>
+          <tr class="task-row" data-status="done"><td class="id">SA-25</td><td>Guest session management</td><td><span class="status done">Done</span></td><td>Unique guest session, hashed token, expiry and message limits.</td></tr>
+          <tr class="task-row" data-status="done"><td class="id">SA-26</td><td>Temporary conversation memory</td><td><span class="status done">Done</span></td><td>Guest and account message history with conversation persistence and expiry.</td></tr>
+          <tr class="task-row" data-status="done"><td class="id">SA-28</td><td>Authentication and roles</td><td><span class="status done">Done</span></td><td>JWT login/register, role checks, guest access and institution-scoped staff routes.</td></tr>
+          <tr class="task-row" data-status="done"><td class="id">SA-29</td><td>Link guest conversation to account</td><td><span class="status done">Done</span></td><td>Guest history can transfer to a newly registered or logged-in candidate account.</td></tr>
+          <tr class="task-row" data-status="done"><td class="id">SA-36</td><td>Connect LLM to backend</td><td><span class="status done">Done</span></td><td>Ollama and OpenAI-compatible chat/embedding providers with environment configuration.</td></tr>
+          <tr class="task-row" data-status="done"><td class="id">SA-37</td><td>Conversation memory and guardrails</td><td><span class="status done">Done</span></td><td>Retrieved context and strict prompts require cited, grounded answers.</td></tr>
+          <tr class="task-row" data-status="partial"><td class="id">SA-12 / SA-18 / SA-20</td><td>Catalogue, subjects and CRUD</td><td><span class="status partial">Partial</span></td><td>Programme records and create/list/update exist; separate subject/speciality models and delete/filter features remain limited.</td></tr>
+          <tr class="task-row" data-status="partial"><td class="id">SA-13 / SA-14</td><td>Application and document records</td><td><span class="status partial">Partial</span></td><td>Profiles, preregistration, quizzes, appointments and document versions exist; equivalence and a complete interview model are missing.</td></tr>
+          <tr class="task-row" data-status="partial"><td class="id">SA-16 / SA-17</td><td>PostgreSQL setup and migrations</td><td><span class="status partial">Partial</span></td><td>PostgreSQL/pgvector support and Alembic migrations exist, but no live PostgreSQL instance was provisioned or verified.</td></tr>
+          <tr class="task-row" data-status="partial"><td class="id">SA-32–SA-34 / SA-38</td><td>LLM/dialect evaluation</td><td><span class="status partial">Partial</span></td><td>Six smoke cases and basic dialect detection exist; comprehensive Arabizi/dialect and dialogue testing remain incomplete.</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section id="sprint2">
+    <div class="card">
+      <h2>Services &amp; AI — 23 Nov–6 Dec 2026</h2>
+      <p class="lead">Knowledge management, RAG reliability, agent orchestration, academic orientation, equivalence, pre-registration, and interview services.</p>
+      <p><span class="status done">3 Done</span> &nbsp; <span class="status partial">13 Partial</span> &nbsp; <span class="status missing">12 Missing</span></p>
+
+      <div class="filters"><button class="filter active" data-filter="all">All key tasks</button><button class="filter" data-filter="done">Done</button><button class="filter" data-filter="partial">Partial</button><button class="filter" data-filter="missing">Missing</button></div>
+      <table>
+        <thead><tr><th>Task</th><th>Requirement</th><th>Status</th><th>What was done / remains</th></tr></thead>
+        <tbody>
+          <tr class="task-row" data-status="done"><td class="id">SA-43 / SA-45</td><td>Document chunking and embeddings</td><td><span class="status done">Done</span></td><td>800-character chunks, 120-character overlap, passage metadata and multilingual bge-m3 embeddings.</td></tr>
+          <tr class="task-row" data-status="done"><td class="id">SA-54 / SA-55</td><td>LLM context and cited answer</td><td><span class="status done">Done</span></td><td>Retrieval context is sent to the LLM and the response includes passage citations or an official-source fallback.</td></tr>
+          <tr class="task-row" data-status="partial"><td class="id">SA-40–42 / SA-46–50</td><td>Document publishing and indexing</td><td><span class="status partial">Partial</span></td><td>Create/update/publish/delete/reindex APIs and version/job records exist. File upload, queues, complete audit history and worker retries remain incomplete.</td></tr>
+          <tr class="task-row" data-status="partial"><td class="id">SA-52 / SA-53 / SA-56–58</td><td>RAG answer and quality</td><td><span class="status partial">Partial</span></td><td>Hybrid retrieval, source filtering and six evaluation cases exist. Recall/MRR, larger golden sets and tuning reports remain incomplete.</td></tr>
+          <tr class="task-row" data-status="partial"><td class="id">SA-60 / SA-63–66</td><td>Agent and orientation</td><td><span class="status partial">Partial</span></td><td>Single-pass RAG, role security and keyword-overlap recommendations exist. Tool calling and an adaptive agent workflow do not.</td></tr>
+          <tr class="task-row" data-status="partial"><td class="id">SA-73–75 / SA-77–78</td><td>Pre-registration and appointments</td><td><span class="status partial">Partial</span></td><td>Consent, review states, appointment proposals and an advisory questionnaire exist. Draft workflows, slot blocking and reference scoring remain limited.</td></tr>
+          <tr class="task-row" data-status="missing"><td class="id">SA-44</td><td>PDF/DOCX extraction</td><td><span class="status missing">Missing</span></td><td>No file upload or document text extraction pipeline.</td></tr>
+          <tr class="task-row" data-status="missing"><td class="id">SA-48 / SA-49</td><td>Audit log and background worker</td><td><span class="status missing">Missing</span></td><td>Version/job records exist, but no complete change audit or real queue/worker.</td></tr>
+          <tr class="task-row" data-status="missing"><td class="id">SA-61 / SA-62 / SA-67</td><td>Agent architecture and tools</td><td><span class="status missing">Missing</span></td><td>No formal agent architecture decision, tool-selection mechanism or source/tool allow-list.</td></tr>
+          <tr class="task-row" data-status="missing"><td class="id">SA-70–72</td><td>Equivalence dossier and report</td><td><span class="status missing">Missing</span></td><td>No equivalence data model, subject comparison or human decision report.</td></tr>
+          <tr class="task-row" data-status="missing"><td class="id">SA-76</td><td>Agent-assisted pre-registration</td><td><span class="status missing">Missing</span></td><td>The chat is not connected to pre-registration or appointment tools.</td></tr>
+          <tr class="task-row" data-status="missing"><td class="id">SA-79 / SA-80</td><td>Adaptive interview and competency report</td><td><span class="status missing">Missing</span></td><td>No adaptive question flow, answer evaluation or strengths/weaknesses report.</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section id="gaps">
+    <div class="card">
+      <h2>Most important remaining work</h2>
+      <div class="gap"><div class="gap-num">1</div><div><strong>PDF/DOCX upload and extraction</strong><br><span class="lead">Add file storage and automatic text extraction.</span></div></div>
+      <div class="gap"><div class="gap-num">2</div><div><strong>Background indexing</strong><br><span class="lead">Replace synchronous indexing with a queue, worker, retries and visible job states.</span></div></div>
+      <div class="gap"><div class="gap-num">3</div><div><strong>Equivalence service</strong><br><span class="lead">Build dossier upload, subject comparison, report generation and human review.</span></div></div>
+      <div class="gap"><div class="gap-num">4</div><div><strong>Adaptive interview engine</strong><br><span class="lead">Implement sequential adaptive questions, answer evaluation and competency reporting.</span></div></div>
+      <div class="gap"><div class="gap-num">5</div><div><strong>Agent tools</strong><br><span class="lead">Permit controlled agent access to catalogue, appointments and pre-registration APIs.</span></div></div>
+      <div class="gap"><div class="gap-num">6</div><div><strong>Production database</strong><br><span class="lead">Provision PostgreSQL, apply migrations and verify pgvector in a real environment.</span></div></div>
+      <div class="gap"><div class="gap-num">7</div><div><strong>RAG evaluation</strong><br><span class="lead">Expand French, Arabizi and ambiguous test sets; report recall@K and MRR.</span></div></div>
+    </div>
+  </section>
+
+  <section>
+    <div class="card">
+      <h2>Recommended Visiora board updates</h2>
+      <ul>
+        <li>Set SA-7, SA-8, SA-9, SA-25, SA-26, SA-28, SA-29, SA-36 and SA-37 to Done in the foundation sprint.</li>
+        <li>Set SA-43, SA-45, SA-54 and SA-55 to Done in Services &amp; AI.</li>
+        <li>Attach repository evidence and test results to Partial tasks; do not mark missing features Done.</li>
+        <li>Keep equivalence, PDF/DOCX, adaptive interviews and real background workers in Missing or Partial until they are testable.</li>
+      </ul>
+    </div>
+  </section>
+</main>
+
+<footer>SmartCampus AI • Visiora implementation report • 2026-12-07</footer>
+
+<script>
+  document.querySelectorAll('.filter').forEach((button) => {
+    button.addEventListener('click', () => {
+      document.querySelectorAll('.filter').forEach((item) => item.classList.remove('active'));
+      button.classList.add('active');
+      const filter = button.dataset.filter;
+      const rows = document.querySelectorAll('#sprint2 .task-row');
+      rows.forEach((row) => {
+        row.classList.toggle('hidden', filter !== 'all' && row.dataset.status !== filter);
+      });
+    });
+  });
+</script>
+</body>
+</html>

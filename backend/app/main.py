@@ -1,7 +1,8 @@
 from __future__ import annotations
 
-import logging
 import hashlib
+import httpx
+import logging
 import os
 import re
 import secrets
@@ -12,7 +13,6 @@ from types import SimpleNamespace
 from typing import Any
 from typing_extensions import Annotated
 
-import httpx
 from fastapi import Depends, FastAPI, File, Header, HTTPException, UploadFile, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -26,7 +26,9 @@ from app.models import (
     Conversation,
     DocumentSyncJob,
     DocumentVersion,
+    EquivalenceDossier,
     GuestSession,
+    InterviewAssessment,
     KnowledgeDocument,
     Message,
     Notification,
@@ -49,7 +51,10 @@ from app.schemas import (
     ConversationCreate,
     CreateUserRequest,
     DocumentInput,
+    EquivalenceInput,
+    EquivalenceReviewInput,
     GuestMessageInput,
+    InterviewAssessmentInput,
     LoginRequest,
     MessageInput,
     ProfileUpdate,
@@ -73,11 +78,17 @@ app = FastAPI(
     ),
     version="0.1.0",
 )
-origins = [
-    origin.strip()
-    for origin in os.getenv("FRONTEND_ORIGINS", "http://localhost:3000").split(",")
-    if origin.strip()
-]
+origins = list(dict.fromkeys([
+    *[
+        origin.strip()
+        for origin in os.getenv("FRONTEND_ORIGINS", "").split(",")
+        if origin.strip()
+    ],
+    "http://localhost:3000",
+    "http://localhost:3001",
+    "http://127.0.0.1:3000",
+    "http://127.0.0.1:3001",
+]))
 app.add_middleware(
     CORSMiddleware,
     allow_origins=origins,
@@ -1163,12 +1174,19 @@ def propose_appointment(
     starts_at = starts_at.astimezone(timezone.utc)
     if starts_at <= utc_now():
         raise HTTPException(status_code=422, detail="Choose a future appointment time.")
-    overlap = db.scalar(
-        select(Appointment).where(
-            Appointment.starts_at == starts_at,
-            Appointment.status.in_(["proposed", "confirmed"]),
-        )
-    )
+    overlap = None
+    for existing in db.scalars(
+        select(Appointment).where(Appointment.status.in_(["proposed", "confirmed"]))
+    ):
+        existing_start = existing.starts_at
+        if existing_start.tzinfo is None:
+            existing_start = existing_start.replace(tzinfo=timezone.utc)
+        existing_start = existing_start.astimezone(timezone.utc)
+        existing_end = existing_start + timedelta(minutes=existing.duration_minutes)
+        proposed_end = starts_at + timedelta(minutes=payload.duration_minutes)
+        if starts_at < existing_end and existing_start < proposed_end:
+            overlap = existing
+            break
     if overlap:
         raise HTTPException(status_code=409, detail="This time is already reserved.")
     appointment = Appointment(
@@ -1795,6 +1813,210 @@ async def transcribe_audio(
     return {"text": text.strip()}
 
 
+@app.post("/api/equivalences", status_code=status.HTTP_201_CREATED)
+def create_equivalence(
+    payload: EquivalenceInput,
+    db: Db,
+    user: Annotated[User, Depends(current_user)],
+) -> dict[str, Any]:
+    if user.role != "candidate":
+        raise HTTPException(status_code=403, detail="Only candidates can create an equivalence dossier.")
+    program = db.get(Program, payload.program_id)
+    if program is None or not program.is_active:
+        raise HTTPException(status_code=404, detail="This programme is unavailable.")
+    dossier = EquivalenceDossier(
+        user_id=user.id,
+        program_id=program.id,
+        source_institution=payload.source_institution,
+        source_program=payload.source_program,
+        subject_comparisons=payload.subject_comparisons,
+        status="pending_review",
+    )
+    db.add(dossier)
+    db.commit()
+    db.refresh(dossier)
+    return {"id": dossier.id, "program": serialize_program(program), "status": dossier.status,
+            "source_institution": dossier.source_institution, "source_program": dossier.source_program,
+            "subject_comparisons": dossier.subject_comparisons, "report": dossier.report,
+            "created_at": dossier.created_at}
+
+
+@app.get("/api/equivalences")
+def list_equivalences(db: Db, user: Annotated[User, Depends(current_user)]) -> list[dict[str, Any]]:
+    statement = select(EquivalenceDossier).options(joinedload(EquivalenceDossier.program))
+    if user.role == "candidate":
+        statement = statement.where(EquivalenceDossier.user_id == user.id)
+    elif user.role == "academic_iit":
+        statement = statement.join(Program).where(Program.institution == "IIT")
+    elif user.role == "academic_isb":
+        statement = statement.join(Program).where(Program.institution == "ISB")
+    elif user.role not in STAFF_ROLES:
+        raise HTTPException(status_code=403, detail="You do not have permission to view equivalence dossiers.")
+    dossiers = db.scalars(statement.order_by(EquivalenceDossier.created_at.desc())).unique()
+    return [{
+        "id": dossier.id,
+        "candidate_id": dossier.user_id,
+        "program": serialize_program(dossier.program),
+        "source_institution": dossier.source_institution,
+        "source_program": dossier.source_program,
+        "subject_comparisons": dossier.subject_comparisons,
+        "report": dossier.report,
+        "status": dossier.status,
+        "reviewed_at": dossier.reviewed_at,
+        "created_at": dossier.created_at,
+    } for dossier in dossiers]
+
+
+@app.patch("/api/equivalences/{dossier_id}")
+def review_equivalence(
+    dossier_id: int,
+    payload: EquivalenceReviewInput,
+    db: Db,
+    reviewer: Annotated[User, Depends(require_roles(*REVIEW_ROLES))],
+) -> dict[str, Any]:
+    dossier = db.scalar(select(EquivalenceDossier).options(joinedload(EquivalenceDossier.program)).where(EquivalenceDossier.id == dossier_id))
+    if dossier is None:
+        raise HTTPException(status_code=404, detail="Equivalence dossier not found.")
+    if not can_review_program(reviewer, dossier.program):
+        raise HTTPException(status_code=403, detail="This dossier belongs to another academic team.")
+    dossier.status = payload.status
+    dossier.report = payload.report
+    dossier.reviewer_id = reviewer.id
+    dossier.reviewed_at = utc_now()
+    db.commit()
+    db.refresh(dossier)
+    return {"id": dossier.id, "status": dossier.status, "report": dossier.report,
+            "reviewed_at": dossier.reviewed_at}
+
+
+@app.post("/api/interviews/assessments", status_code=status.HTTP_201_CREATED)
+def create_interview_assessment(
+    payload: InterviewAssessmentInput,
+    db: Db,
+    assessor: Annotated[User, Depends(require_roles("interviewer", "director", "admin"))],
+) -> dict[str, Any]:
+    candidate = db.get(User, payload.candidate_id)
+    program = db.get(Program, payload.program_id)
+    if candidate is None or candidate.role != "candidate":
+        raise HTTPException(status_code=404, detail="Candidate not found.")
+    if program is None:
+        raise HTTPException(status_code=404, detail="Programme not found.")
+    if payload.quiz_id is not None:
+        quiz = db.get(Quiz, payload.quiz_id)
+        if quiz is None or quiz.user_id != candidate.id or quiz.program_id != program.id:
+            raise HTTPException(status_code=422, detail="The interview questionnaire is invalid for this candidate and programme.")
+    assessment = InterviewAssessment(
+        user_id=candidate.id,
+        program_id=program.id,
+        quiz_id=payload.quiz_id,
+        strengths=payload.strengths,
+        weaknesses=payload.weaknesses,
+        unreliable_answers=payload.unreliable_answers,
+        recommendation=payload.recommendation,
+        status="human_assessed",
+        assessor_id=assessor.id,
+    )
+    db.add(assessment)
+    db.commit()
+    db.refresh(assessment)
+    return {"id": assessment.id, "candidate_id": assessment.user_id, "program_id": assessment.program_id,
+            "strengths": assessment.strengths, "weaknesses": assessment.weaknesses,
+            "unreliable_answers": assessment.unreliable_answers,
+            "recommendation": assessment.recommendation, "status": assessment.status,
+            "created_at": assessment.created_at}
+
+
+@app.get("/api/interviews/assessments")
+def list_interview_assessments(db: Db, user: Annotated[User, Depends(current_user)]) -> list[dict[str, Any]]:
+    statement = select(InterviewAssessment).options(joinedload(InterviewAssessment.program))
+    if user.role == "candidate":
+        statement = statement.where(InterviewAssessment.user_id == user.id)
+    elif user.role == "academic_iit":
+        statement = statement.join(Program).where(Program.institution == "IIT")
+    elif user.role == "academic_isb":
+        statement = statement.join(Program).where(Program.institution == "ISB")
+    elif user.role not in STAFF_ROLES:
+        raise HTTPException(status_code=403, detail="You do not have permission to view interview assessments.")
+    assessments = db.scalars(statement.order_by(InterviewAssessment.created_at.desc())).unique()
+    return [{"id": item.id, "candidate_id": item.user_id, "program": serialize_program(item.program),
+             "quiz_id": item.quiz_id, "strengths": item.strengths, "weaknesses": item.weaknesses,
+             "unreliable_answers": item.unreliable_answers, "recommendation": item.recommendation,
+             "status": item.status, "created_at": item.created_at} for item in assessments]
+
+
 @app.get("/")
 def root() -> dict[str, str]:
     return {"name": "SmartCampus AI API", "docs": "/docs", "health": "/api/health"}
+
+
+AGENT_TOOLS = {
+    "list_programs",
+    "get_preregistration_status",
+    "submit_preregistration",
+    "list_appointments",
+    "respond_to_appointment",
+}
+
+
+@app.post("/api/agent/tools/{tool_name}")
+def invoke_agent_tool(
+    tool_name: str,
+    payload: dict[str, Any],
+    db: Db,
+    user: Annotated[User, Depends(current_user)],
+) -> dict[str, Any]:
+    if tool_name not in AGENT_TOOLS:
+        raise HTTPException(status_code=404, detail="This agent tool is not allowed.")
+    if user.role != "candidate":
+        raise HTTPException(status_code=403, detail="Agent tools require a candidate account.")
+
+    if tool_name == "list_programs":
+        programs = db.scalars(select(Program).where(Program.is_active == True, Program.status == "published")).all()
+        return {"tool": tool_name, "result": [serialize_program(program) for program in programs]}
+
+    if tool_name == "get_preregistration_status":
+        items = db.scalars(select(PreRegistration).options(joinedload(PreRegistration.program)).where(PreRegistration.user_id == user.id)).all()
+        return {"tool": tool_name, "result": [serialize_preregistration(item) for item in items]}
+
+    if tool_name == "submit_preregistration":
+        program_id = payload.get("program_id")
+        if not payload.get("consent"):
+            raise HTTPException(status_code=422, detail="Consent is required.")
+        program = db.get(Program, int(program_id)) if program_id is not None else None
+        if program is None or not program.is_active:
+            raise HTTPException(status_code=404, detail="This programme is unavailable.")
+        existing = db.scalar(select(PreRegistration).where(PreRegistration.user_id == user.id,
+                                                               PreRegistration.program_id == program.id,
+                                                               PreRegistration.status.not_in(["withdrawn", "rejected"])))
+        if existing:
+            raise HTTPException(status_code=409, detail="You already have an active request for this programme.")
+        consent_at = utc_now()
+        profile = get_or_create_profile(db, user.id)
+        profile.consent_at = consent_at
+        registration = PreRegistration(user_id=user.id, program_id=program.id,
+                                       status="pending_review", consent_at=consent_at,
+                                       notes=str(payload.get("notes", "Submitted via agent assistance.")))
+        db.add(registration)
+        db.commit()
+        db.refresh(registration)
+        return {"tool": tool_name, "result": serialize_preregistration(registration),
+                "confirmation": "The candidate explicitly consented and submitted this request."}
+
+    if tool_name == "list_appointments":
+        appointments = db.scalars(select(Appointment).where(Appointment.user_id == user.id).order_by(Appointment.starts_at)).all()
+        return {"tool": tool_name, "result": [serialize_appointment(item) for item in appointments]}
+
+    appointment_id = payload.get("appointment_id")
+    action = payload.get("action")
+    if action not in {"confirm", "decline"}:
+        raise HTTPException(status_code=422, detail="Action must be confirm or decline.")
+    appointment = db.get(Appointment, int(appointment_id)) if appointment_id is not None else None
+    if appointment is None or appointment.user_id != user.id:
+        raise HTTPException(status_code=404, detail="Appointment not found.")
+    if appointment.status != "proposed":
+        raise HTTPException(status_code=409, detail="This appointment is no longer awaiting a response.")
+    appointment.status = "confirmed" if action == "confirm" else "declined"
+    db.commit()
+    db.refresh(appointment)
+    return {"tool": tool_name, "result": serialize_appointment(appointment),
+            "confirmation": "The candidate confirmed this action."}

@@ -288,3 +288,37 @@ class Notification(Base):
     delivery_status: Mapped[str] = mapped_column(String(32), default="queued")
     error: Mapped[str] = mapped_column(Text, default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+
+
+class EquivalenceDossier(Base):
+    __tablename__ = "equivalence_dossiers"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    program_id: Mapped[int] = mapped_column(ForeignKey("programs.id"))
+    source_institution: Mapped[str] = mapped_column(String(180), default="")
+    source_program: Mapped[str] = mapped_column(String(180), default="")
+    subject_comparisons: Mapped[List[Dict[str, Any]]] = mapped_column(JSON, default=list)
+    report: Mapped[str] = mapped_column(Text, default="")
+    status: Mapped[str] = mapped_column(String(32), default="pending_review")
+    reviewer_id: Mapped[Optional[int]] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    reviewed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+    program: Mapped[Program] = relationship()
+
+
+class InterviewAssessment(Base):
+    __tablename__ = "interview_assessments"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    program_id: Mapped[int] = mapped_column(ForeignKey("programs.id"))
+    quiz_id: Mapped[Optional[int]] = mapped_column(ForeignKey("quizzes.id", ondelete="SET NULL"), nullable=True)
+    strengths: Mapped[List[str]] = mapped_column(JSON, default=list)
+    weaknesses: Mapped[List[str]] = mapped_column(JSON, default=list)
+    unreliable_answers: Mapped[List[str]] = mapped_column(JSON, default=list)
+    recommendation: Mapped[str] = mapped_column(Text, default="")
+    status: Mapped[str] = mapped_column(String(32), default="needs_human_review")
+    assessor_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+    program: Mapped[Program] = relationship()

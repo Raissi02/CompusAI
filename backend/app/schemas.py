@@ -124,3 +124,25 @@ class DocumentInput(BaseModel):
 
 class ConversationCreate(BaseModel):
     language: str = Field(default="fr", max_length=32)
+
+
+class EquivalenceInput(BaseModel):
+    program_id: int
+    source_institution: str = Field(min_length=2, max_length=180)
+    source_program: str = Field(min_length=2, max_length=180)
+    subject_comparisons: list[dict[str, Any]] = Field(default_factory=list, max_length=100)
+
+
+class EquivalenceReviewInput(BaseModel):
+    status: Literal["pending_review", "needs_information", "approved", "rejected"]
+    report: str = Field(min_length=1, max_length=8000)
+
+
+class InterviewAssessmentInput(BaseModel):
+    candidate_id: int
+    program_id: int
+    quiz_id: int | None = None
+    strengths: list[str] = Field(default_factory=list, max_length=30)
+    weaknesses: list[str] = Field(default_factory=list, max_length=30)
+    unreliable_answers: list[str] = Field(default_factory=list, max_length=30)
+    recommendation: str = Field(min_length=1, max_length=4000)
