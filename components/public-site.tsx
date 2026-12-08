@@ -769,7 +769,7 @@ export function PublicSite() {
         <Dialog.Content className="site-dialog-content" maxWidth="440px">
           <Dialog.Title>{text.aiModalTitle}</Dialog.Title>
           <Dialog.Description size="2" mb="4">{text.aiModalDescription}</Dialog.Description>
-          <Link className="site-button site-button-blue" href="/workspace">{text.aiModalAction}<ArrowRight size={16} /></Link>
+          <Link className="site-button site-button-blue" href="/workspace?mode=guest">{text.aiModalAction}<ArrowRight size={16} /></Link>
           <Dialog.Close><Button className="site-dialog-close" variant="ghost">{text.close}</Button></Dialog.Close>
         </Dialog.Content>
       </Dialog.Root>

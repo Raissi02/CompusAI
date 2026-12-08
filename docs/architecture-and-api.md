@@ -17,11 +17,16 @@ FastAPI application
         └─ PostgreSQL + pgvector for configured deployments
 ```
 
-The Next.js application serves candidate and staff workspaces. FastAPI owns
-authentication, authorization, workflow state, catalogue records, conversations,
-notifications, document indexing, and model-provider calls. SQLAlchemy is the
-relational persistence layer. Alembic migrations are used for versioned
-PostgreSQL schema changes; local development can use SQLite.
+The Next.js application serves the NAU public site at `/` and a shared
+orientation workspace at `/workspace`. The workspace routes guests to
+`/workspace?mode=guest`, keeps candidate and role-scoped staff tools behind
+authentication, and uses the same NAU-branded responsive shell and saved theme
+across sign-in, guest chat, candidate, staff, and administrator screens. Guest
+chat history is linked to a candidate when that guest registers or signs in.
+FastAPI owns authentication, authorization, workflow state, catalogue records,
+conversations, notifications, document indexing, and model-provider calls.
+SQLAlchemy is the relational persistence layer. Alembic migrations are used
+for versioned PostgreSQL schema changes; local development can use SQLite.
 
 The RAG flow embeds a question, searches published document passages, and passes
 the selected passages and recent conversation turns to the configured model.
@@ -40,6 +45,11 @@ these vectors are a local fallback, not semantic embeddings.
 | Interview coordinator | Propose appointments and view interview-related information |
 | Director | Staff workspace and oversight views |
 | Administrator | User management, catalogue/document management, evaluations, and staff access |
+
+Registration creates a candidate account; staff roles are provisioned by
+administrators. The frontend hides tools that are not relevant to a role, while
+the API remains the authorization boundary. Administrator-only public form
+submissions are available in `/workspace/admin-inquiries`.
 
 Protected endpoints require `Authorization: Bearer <access_token>`. Guest chat
 uses `X-Guest-Token`; both guest sessions and authenticated accounts are limited

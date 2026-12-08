@@ -931,6 +931,7 @@ body {
 .nav-item.active::after { height: 3px; border-radius: 5px 5px 0 0; background: #c99a58; }
 .page-wrap { padding-top: clamp(28px, 4vw, 52px); }
 .page-intro { margin-bottom: 34px; }
+.conversation-layout > .profile-editor { grid-column: 1 / -1; }
 .page-intro h1, .page-intro h2, .welcome-banner h1 {
   color: #193329 !important;
   font-weight: 650 !important;
@@ -1967,4 +1968,1082 @@ html[data-theme="dark"] .rt-Button.rt-variant-solid:hover { background-color: #9
 }
 @media (max-width: 520px) {
   .admin-inquiry-title { align-items: flex-start; flex-direction: column; }
+}
+
+[data-workspace-shell] {
+  --accent: var(--brand-blue);
+  --accent-ui: #e8eef6;
+  --accent-foreground: #173c70;
+  --accent-soft: #e8eef6;
+}
+
+.workspace-header {
+  position: sticky;
+  top: 0;
+  z-index: 30;
+  min-height: 84px;
+  padding: 0 clamp(16px, 4vw, 64px);
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: clamp(14px, 2.5vw, 34px);
+  border-bottom: 1px solid var(--line);
+  background: color-mix(in srgb, var(--surface) 96%, transparent);
+  box-shadow: 0 5px 24px rgb(22 44 77 / 5%);
+  backdrop-filter: blur(14px);
+}
+.workspace-auth-header { grid-column: 1 / -1; position: relative; }
+.workspace-brand {
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  color: var(--text);
+  text-decoration: none;
+}
+.workspace-brand-logo {
+  width: 74px;
+  height: 48px;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+}
+.workspace-brand-logo img { width: 100%; height: 100%; object-fit: contain; }
+.workspace-brand-copy { display: grid; line-height: 1.1; }
+.workspace-brand-copy strong {
+  color: var(--brand-blue);
+  font-family: var(--font-heading);
+  font-size: 17px;
+  letter-spacing: .06em;
+}
+.workspace-brand-copy small {
+  margin-top: 5px;
+  color: var(--text-secondary);
+  font-size: 8px;
+  font-weight: 700;
+  letter-spacing: .12em;
+}
+.workspace-navigation {
+  min-width: 0;
+  min-height: 84px;
+  display: flex;
+  align-items: stretch;
+  justify-content: center;
+  gap: 4px;
+}
+.workspace-nav-item {
+  position: relative;
+  min-height: 44px;
+  padding: 0 13px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.workspace-nav-item:hover,
+.workspace-nav-item.active { color: var(--brand-blue); }
+.workspace-nav-item.active { border-bottom-color: var(--brand-yellow); }
+.workspace-header-controls { display: flex; align-items: center; gap: 9px; }
+.workspace-account { display: grid; max-width: 190px; text-align: right; line-height: 1.35; }
+.workspace-account span {
+  overflow: hidden;
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 650;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.workspace-account small { color: var(--text-secondary); font-size: 10px; }
+.workspace-theme-toggle,
+.workspace-menu-toggle {
+  width: 38px;
+  height: 38px;
+  display: inline-grid;
+  place-items: center;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
+}
+.workspace-theme-toggle:hover,
+.workspace-menu-toggle:hover { border-color: var(--brand-blue); color: var(--brand-blue); }
+.workspace-header-action,
+.workspace-signout {
+  min-height: 38px;
+  padding: 0 13px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--brand-blue);
+  font-size: 11px;
+  font-weight: 700;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.workspace-header-action:hover,
+.workspace-signout:hover { border-color: var(--brand-blue); background: var(--accent-soft); }
+.workspace-signout { color: var(--text-secondary); }
+.workspace-menu-toggle { display: none; }
+.admin-inquiries-route,
+.guest-page,
+.app-shell { background: var(--canvas); }
+.admin-inquiries-route { min-height: 100dvh; }
+.admin-inquiries-page.page-wrap { padding-top: 34px; }
+.admin-inquiries-page .workspace-header-action { width: fit-content; }
+
+[data-workspace-shell] .auth-copy {
+  min-height: calc(100dvh - 84px);
+  background: linear-gradient(135deg, #0d2f60 0%, #114388 64%, #1b5794 100%);
+}
+[data-workspace-shell] .auth-copy::before {
+  background:
+    linear-gradient(90deg, rgb(8 28 54 / 92%) 0%, rgb(12 45 87 / 82%) 54%, rgb(17 67 136 / 38%) 100%),
+    linear-gradient(0deg, rgb(8 28 54 / 14%), transparent);
+}
+[data-workspace-shell] .auth-copy .brand-mark {
+  background: var(--brand-yellow);
+  color: #173b69;
+}
+[data-workspace-shell] .auth-assurance { border-left-color: var(--brand-yellow); }
+[data-workspace-shell] .auth-eyebrow { color: var(--brand-blue) !important; }
+[data-workspace-shell] .auth-card h1,
+[data-workspace-shell] .auth-card h2 { color: var(--foreground) !important; }
+[data-workspace-shell] .auth-form .field-label { color: var(--foreground); }
+[data-workspace-shell] .auth-form .rt-TextFieldRoot:focus-within {
+  border-color: var(--brand-blue) !important;
+  box-shadow: 0 0 0 3px rgb(17 67 136 / 13%) !important;
+}
+[data-workspace-shell] .auth-submit,
+[data-workspace-shell] .rt-Button.rt-variant-solid {
+  background: var(--brand-blue) !important;
+  color: #fff !important;
+}
+[data-workspace-shell] .auth-submit:hover:not(:disabled),
+[data-workspace-shell] .rt-Button.rt-variant-solid:hover {
+  background: #0c3268 !important;
+  color: #fff !important;
+}
+[data-workspace-shell] .auth-guest-button,
+[data-workspace-shell] .rt-Button.rt-variant-soft {
+  border-color: var(--line) !important;
+  background: var(--accent-soft) !important;
+  color: var(--accent-foreground) !important;
+}
+[data-workspace-shell] .auth-guest-button:hover,
+[data-workspace-shell] .rt-Button.rt-variant-soft:hover { background: #dbe6f4 !important; }
+[data-workspace-shell] .password-toggle,
+[data-workspace-shell] .text-button { color: var(--brand-blue); }
+[data-workspace-shell] .password-toggle:hover { color: #0c3268; }
+[data-workspace-shell] .topbar,
+[data-workspace-shell] .guest-header { border-color: var(--line); background: var(--surface); }
+[data-workspace-shell] .brand-mark { background: var(--brand-blue); }
+[data-workspace-shell] .nav-item.active { color: var(--brand-blue); }
+[data-workspace-shell] .nav-item:hover { background: var(--accent-soft); }
+[data-workspace-shell] .welcome-banner {
+  background:
+    radial-gradient(ellipse at 82% 18%, rgb(17 67 136 / 10%), transparent 34%),
+    var(--surface);
+}
+[data-workspace-shell] .journey-section,
+[data-workspace-shell] .profile-editor,
+[data-workspace-shell] .chat-panel,
+[data-workspace-shell] .aside-card {
+  border-color: var(--line) !important;
+  background: var(--surface) !important;
+}
+[data-workspace-shell] .chat-panel,
+[data-workspace-shell] .journey-section,
+[data-workspace-shell] .profile-editor,
+[data-workspace-shell] .metric-card { box-shadow: var(--shadow) !important; }
+[data-workspace-shell] .panel-heading {
+  border-color: var(--line);
+  background: linear-gradient(110deg, var(--surface), var(--surface-muted));
+}
+[data-workspace-shell] .panel-heading h2,
+[data-workspace-shell] .panel-heading h3,
+[data-workspace-shell] .chat-welcome h2,
+[data-workspace-shell] .chat-welcome h3 { color: var(--foreground); }
+[data-workspace-shell] .chat-message.candidate {
+  border-color: var(--border);
+  background: var(--accent-soft);
+}
+[data-workspace-shell] .chat-message.assistant,
+[data-workspace-shell] .typing-state { border-color: var(--line); background: var(--surface-muted); }
+[data-workspace-shell] .welcome-monogram { border-color: var(--line); background: var(--accent-soft); color: var(--brand-blue); }
+[data-workspace-shell] .suggestion:hover { border-color: var(--brand-blue); background: var(--accent-soft); color: var(--brand-blue); }
+[data-workspace-shell] .metric-card h1,
+[data-workspace-shell] .metric-card h2,
+[data-workspace-shell] .recommendation-row > div:first-child b { color: var(--brand-blue); }
+[data-workspace-shell] .journey-section .consent-row,
+[data-workspace-shell] .profile-summary > .rt-Text { border-color: var(--line); background: var(--surface-muted); }
+[data-workspace-shell] .journey-section .field-label,
+[data-workspace-shell] .profile-summary b { color: var(--foreground); }
+[data-workspace-shell] .selected-row { background: var(--accent-soft); }
+[data-workspace-shell] .rt-TextFieldRoot,
+[data-workspace-shell] .rt-TextAreaRoot,
+[data-workspace-shell] .rt-SelectTrigger {
+  border-color: var(--input) !important;
+  background: var(--surface) !important;
+  color: var(--text) !important;
+}
+[data-workspace-shell] .rt-TextFieldRoot:focus-within,
+[data-workspace-shell] .rt-TextAreaRoot:focus-within,
+[data-workspace-shell] .rt-SelectTrigger:focus-visible {
+  border-color: var(--brand-blue) !important;
+  box-shadow: 0 0 0 3px rgb(17 67 136 / 13%) !important;
+}
+
+html[data-theme="dark"] [data-workspace-shell] .workspace-brand-copy strong { color: #9dc2f2; }
+html[data-theme="dark"] [data-workspace-shell] .workspace-nav-item:hover,
+html[data-theme="dark"] [data-workspace-shell] .workspace-nav-item.active { color: #9dc2f2; }
+html[data-theme="dark"] [data-workspace-shell] .workspace-nav-item.active { border-bottom-color: var(--brand-yellow); }
+html[data-theme="dark"] [data-workspace-shell] .workspace-header-action,
+html[data-theme="dark"] [data-workspace-shell] .workspace-signout,
+html[data-theme="dark"] [data-workspace-shell] .workspace-theme-toggle,
+html[data-theme="dark"] [data-workspace-shell] .workspace-menu-toggle {
+  border-color: var(--line-strong);
+  background: var(--surface);
+  color: var(--text);
+}
+html[data-theme="dark"] [data-workspace-shell] .auth-panel { background: var(--surface) !important; }
+html[data-theme="dark"] [data-workspace-shell] .auth-card > p,
+html[data-theme="dark"] [data-workspace-shell] .auth-mode-switch > .rt-Text { color: var(--text-secondary) !important; }
+html[data-theme="dark"] [data-workspace-shell] .auth-form .field-label { color: var(--text); }
+html[data-theme="dark"] [data-workspace-shell] .rt-Button.rt-variant-solid:hover,
+html[data-theme="dark"] [data-workspace-shell] .auth-submit:hover:not(:disabled) {
+  background: #9dc2f2 !important;
+  color: #0a1a31 !important;
+}
+html[data-theme="dark"] [data-workspace-shell] .rt-Button.rt-variant-soft,
+html[data-theme="dark"] [data-workspace-shell] .auth-guest-button {
+  border-color: var(--line-strong) !important;
+  background: var(--surface-muted) !important;
+  color: var(--text) !important;
+}
+html[data-theme="dark"] [data-workspace-shell] .rt-TextFieldRoot,
+html[data-theme="dark"] [data-workspace-shell] .rt-TextAreaRoot,
+html[data-theme="dark"] [data-workspace-shell] .rt-SelectTrigger { background: var(--surface-muted) !important; }
+html[data-theme="dark"] [data-workspace-shell] .journey-section .consent-row,
+html[data-theme="dark"] [data-workspace-shell] .profile-summary > .rt-Text,
+html[data-theme="dark"] [data-workspace-shell] .panel-heading { background: var(--surface-muted); }
+html[data-theme="dark"] [data-workspace-shell] .chat-message.candidate,
+html[data-theme="dark"] [data-workspace-shell] .welcome-monogram { background: var(--accent-ui); }
+
+@media (max-width: 1100px) {
+  .workspace-header { gap: 14px; padding-inline: 24px; }
+  .workspace-nav-item { padding-inline: 9px; font-size: 11px; }
+  .workspace-account { max-width: 140px; }
+}
+@media (max-width: 760px) {
+  .workspace-header {
+    min-height: 72px;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 10px;
+    padding-inline: 16px;
+  }
+  .workspace-brand { gap: 8px; }
+  .workspace-brand-logo { width: 64px; height: 42px; }
+  .workspace-brand-copy strong { font-size: 15px; }
+  .workspace-brand-copy small { font-size: 7px; }
+  .workspace-header-controls { gap: 7px; }
+  .workspace-account { display: none; }
+  .workspace-menu-toggle { display: inline-grid; }
+  .workspace-navigation {
+    position: absolute;
+    top: 100%;
+    right: 0;
+    left: 0;
+    min-height: 0;
+    max-height: calc(100dvh - 72px);
+    display: none;
+    overflow-y: auto;
+    padding: 8px 16px 16px;
+    border-bottom: 1px solid var(--line);
+    background: var(--surface);
+    box-shadow: var(--shadow);
+  }
+  .workspace-navigation.is-open { display: grid; justify-content: stretch; gap: 2px; }
+  .workspace-nav-item { min-height: 46px; justify-content: flex-start; border-bottom: 1px solid var(--line); padding-inline: 12px; }
+  .workspace-nav-item.active { border-bottom-color: var(--brand-yellow); }
+  [data-workspace-shell].auth-page .auth-copy { min-height: 320px; }
+  .workspace-auth-header { min-height: 72px; }
+}
+@media (max-width: 480px) {
+  .workspace-header { padding-inline: 12px; }
+  .workspace-header-action,
+  .workspace-signout { min-height: 36px; padding-inline: 9px; font-size: 10px; }
+  .workspace-theme-toggle,
+  .workspace-menu-toggle { width: 36px; height: 36px; }
+  .workspace-brand-logo { width: 56px; height: 38px; }
+  [data-workspace-shell].auth-page .auth-copy { min-height: 290px; }
+}
+
+[data-workspace-shell] {
+  --accent: var(--brand-blue);
+  --accent-ui: #e8eef6;
+  --accent-foreground: #173c70;
+  --accent-soft: #e8eef6;
+  --workspace-muted: #52647a;
+}
+
+[data-workspace-shell] .rt-Text[data-accent-color="gray"],
+[data-workspace-shell] .field-hint,
+[data-workspace-shell] .refresh-indicator,
+[data-workspace-shell] .account-meta small {
+  color: var(--workspace-muted) !important;
+}
+
+[data-workspace-shell] .auth-copy .auth-intro > .rt-Text[data-accent-color="gray"] {
+  color: #e5eefb !important;
+}
+
+[data-workspace-shell] .auth-copy > .rt-Text[data-accent-color="gray"] {
+  color: #d0ddd2 !important;
+}
+
+[data-workspace-shell] .page-intro h1,
+[data-workspace-shell] .page-intro h2,
+[data-workspace-shell] .journey-section h2,
+[data-workspace-shell] .journey-section h3,
+[data-workspace-shell] .journey-section h4,
+[data-workspace-shell] .profile-editor h2,
+[data-workspace-shell] .profile-editor h3,
+[data-workspace-shell] .profile-editor h4,
+[data-workspace-shell] .panel-heading h2,
+[data-workspace-shell] .panel-heading h3,
+[data-workspace-shell] .chat-welcome h2,
+[data-workspace-shell] .chat-welcome h3,
+[data-workspace-shell] .auth-card h1,
+[data-workspace-shell] .auth-card h2 {
+  color: var(--foreground) !important;
+}
+
+[data-workspace-shell] .page-intro > div > .rt-Text:first-child,
+[data-workspace-shell] .aside-card > .rt-Text:first-child,
+[data-workspace-shell] .candidate-detail > .section-title > div > .rt-Text:first-child,
+[data-workspace-shell] .recommendation-banner > .rt-Text:first-child,
+[data-workspace-shell] .auth-card > .auth-eyebrow {
+  color: var(--accent) !important;
+}
+
+[data-workspace-shell] .welcome-banner,
+[data-workspace-shell] .staff-overview > .page-intro {
+  border-color: rgb(255 255 255 / 14%);
+  background:
+    radial-gradient(ellipse at 88% 8%, rgb(242 195 0 / 16%), transparent 34%),
+    linear-gradient(120deg, #0d2f60 0%, #114388 66%, #1b5794 100%);
+}
+
+[data-workspace-shell] .welcome-banner > div:first-child > .rt-Text:first-child,
+[data-workspace-shell] .staff-overview > .page-intro > div > .rt-Text:first-child {
+  color: #ffe28a !important;
+}
+
+[data-workspace-shell] .welcome-banner > div:first-child > .rt-Text:nth-of-type(2),
+[data-workspace-shell] .staff-overview > .page-intro p {
+  color: #e5eefb !important;
+}
+
+[data-workspace-shell] .metric-card > .rt-Text,
+[data-workspace-shell] .candidate-table-section .rt-TableColumnHeaderCell,
+[data-workspace-shell] .chat-message > .rt-Text:first-child,
+[data-workspace-shell] .composer-actions > .rt-Text:first-child {
+  color: var(--workspace-muted) !important;
+}
+
+[data-workspace-shell] .metric-card h1,
+[data-workspace-shell] .metric-card h2,
+[data-workspace-shell] .recommendation-row > div:first-child b,
+[data-workspace-shell] .journey-row > div:first-child > .rt-Text:first-child,
+[data-workspace-shell] .review-block > .rt-Text:first-child,
+[data-workspace-shell] .candidate-overview .next-step b,
+[data-workspace-shell] .candidate-detail .profile-summary > .rt-Text,
+[data-workspace-shell] .candidate-detail .profile-summary b {
+  color: var(--foreground) !important;
+}
+
+[data-workspace-shell] .journey-section .field-label,
+[data-workspace-shell] .auth-form .field-label,
+[data-workspace-shell] .quiz-question legend,
+[data-workspace-shell] .table-link {
+  color: var(--foreground) !important;
+}
+
+[data-workspace-shell] .candidate-table-section > .section-title,
+[data-workspace-shell] .candidate-table-section .rt-TableHeader,
+[data-workspace-shell] .candidate-detail,
+[data-workspace-shell] .candidate-detail .profile-summary > .rt-Text,
+[data-workspace-shell] .profile-editor,
+[data-workspace-shell] .journey-section .consent-row,
+[data-workspace-shell] .quiz-question,
+[data-workspace-shell] .empty-state,
+[data-workspace-shell] .programme-card,
+[data-workspace-shell] .shortlist-toolbar,
+[data-workspace-shell] .recommendation-banner,
+[data-workspace-shell] .conversation-snippet,
+[data-workspace-shell] .comparison-table tbody tr:nth-child(even) {
+  border-color: var(--line) !important;
+  background: var(--surface-muted) !important;
+  color: var(--text) !important;
+}
+
+[data-workspace-shell] .programme-card {
+  background: var(--surface) !important;
+}
+
+[data-workspace-shell] .chat-message.candidate,
+[data-workspace-shell] .selected-row,
+[data-workspace-shell] .conversation-snippet.candidate {
+  border-color: var(--line-strong) !important;
+  background: var(--accent-soft) !important;
+  color: var(--text) !important;
+}
+
+[data-workspace-shell] .programme-card > .rt-Heading,
+[data-workspace-shell] .programme-card > .rt-Text:nth-of-type(1),
+[data-workspace-shell] .programme-summary,
+[data-workspace-shell] .profile-summary b,
+[data-workspace-shell] .journey-section .consent-row > span:last-child,
+[data-workspace-shell] .quiz-option,
+[data-workspace-shell] .recommendation-list b,
+[data-workspace-shell] .recommendation-list span,
+[data-workspace-shell] .source-link,
+[data-workspace-shell] .file-action,
+[data-workspace-shell] .table-link span {
+  color: var(--text-secondary) !important;
+}
+
+[data-workspace-shell] .source-link,
+[data-workspace-shell] .file-action,
+[data-workspace-shell] .table-link {
+  color: var(--accent) !important;
+}
+
+[data-workspace-shell] .candidate-table-section .rt-TableCell {
+  border-color: var(--line) !important;
+  color: var(--text) !important;
+}
+
+[data-workspace-shell] .pipeline-row .rt-Badge {
+  background: var(--accent-soft) !important;
+  color: var(--accent) !important;
+}
+
+[data-workspace-shell] .rt-Button,
+[data-workspace-shell] .workspace-header-action,
+[data-workspace-shell] .workspace-signout,
+[data-workspace-shell] .workspace-theme-toggle,
+[data-workspace-shell] .workspace-menu-toggle,
+[data-workspace-shell] .workspace-nav-item,
+[data-workspace-shell] .text-button,
+[data-workspace-shell] .password-toggle,
+[data-workspace-shell] .suggestion,
+[data-workspace-shell] .source-link,
+[data-workspace-shell] .file-action,
+[data-workspace-shell] .table-link {
+  transition:
+    color 160ms ease,
+    background-color 160ms ease,
+    border-color 160ms ease,
+    box-shadow 160ms ease,
+    transform 160ms ease !important;
+}
+
+[data-workspace-shell] .rt-Button:hover:not(:disabled),
+[data-workspace-shell] .workspace-header-action:hover,
+[data-workspace-shell] .workspace-signout:hover,
+[data-workspace-shell] .workspace-theme-toggle:hover,
+[data-workspace-shell] .workspace-menu-toggle:hover,
+[data-workspace-shell] .workspace-nav-item:hover,
+[data-workspace-shell] .suggestion:hover {
+  transform: translateY(-1px);
+}
+
+[data-workspace-shell] .rt-Button:focus-visible,
+[data-workspace-shell] button:focus-visible,
+[data-workspace-shell] a:focus-visible,
+[data-workspace-shell] input:focus-visible,
+[data-workspace-shell] textarea:focus-visible,
+[data-workspace-shell] [role="combobox"]:focus-visible {
+  outline: 3px solid var(--ring);
+  outline-offset: 3px;
+}
+
+[data-workspace-shell] .auth-panel,
+[data-workspace-shell] .guest-content,
+[data-workspace-shell] .admin-inquiries-page {
+  animation: workspace-fade-up 420ms cubic-bezier(.22, 1, .36, 1) both;
+}
+
+[data-workspace-shell] .guest-intro h1 {
+  color: var(--foreground) !important;
+}
+
+[data-workspace-shell] .guest-intro p {
+  color: var(--workspace-muted) !important;
+}
+
+[data-workspace-shell] .workspace-header {
+  animation: workspace-header-enter 360ms cubic-bezier(.22, 1, .36, 1) both;
+}
+
+[data-workspace-shell] .auth-card,
+[data-workspace-shell] .guest-chat,
+[data-workspace-shell] .admin-inquiry-card {
+  animation: workspace-fade-up 460ms cubic-bezier(.22, 1, .36, 1) both;
+}
+
+[data-workspace-shell] .metric-card {
+  animation: workspace-fade-in 460ms ease both;
+}
+
+[data-workspace-shell] .metric-card:nth-child(2),
+[data-workspace-shell] .admin-inquiry-card:nth-child(2) { animation-delay: 50ms; }
+[data-workspace-shell] .metric-card:nth-child(3),
+[data-workspace-shell] .admin-inquiry-card:nth-child(3) { animation-delay: 100ms; }
+[data-workspace-shell] .metric-card:nth-child(4),
+[data-workspace-shell] .admin-inquiry-card:nth-child(4) { animation-delay: 150ms; }
+
+@keyframes workspace-fade-up {
+  from { opacity: 0; transform: translateY(12px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes workspace-header-enter {
+  from { opacity: 0; translate: 0 -8px; }
+  to { opacity: 1; translate: 0 0; }
+}
+
+@keyframes workspace-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+html[data-theme="dark"] [data-workspace-shell] {
+  --accent: #9dc2f2;
+  --accent-ui: #1c3049;
+  --accent-foreground: #dce8f8;
+  --accent-soft: #1c3049;
+  --workspace-muted: #bdcadd;
+}
+
+html[data-theme="dark"] [data-workspace-shell] .profile-editor .interest-option {
+  border-color: var(--line) !important;
+  background: var(--surface-muted) !important;
+  color: var(--text) !important;
+}
+
+html[data-theme="dark"] [data-workspace-shell] .profile-editor .interest-option:has([data-state="checked"]) {
+  border-color: #6f9fd7 !important;
+  background: #1c3049 !important;
+}
+
+html[data-theme="dark"] [data-workspace-shell] .page-alert,
+html[data-theme="dark"] [data-workspace-shell] .load-error {
+  border-color: color-mix(in srgb, var(--warning) 45%, var(--line)) !important;
+  background: color-mix(in srgb, var(--warning) 12%, var(--surface)) !important;
+  color: var(--warning) !important;
+}
+
+html[data-theme="dark"] [data-workspace-shell] .inline-error {
+  border-color: color-mix(in srgb, var(--error) 45%, var(--line)) !important;
+  background: color-mix(in srgb, var(--error) 12%, var(--surface)) !important;
+  color: var(--error) !important;
+}
+
+html[data-theme="dark"] [data-workspace-shell] .toast-message {
+  border-color: var(--line-strong) !important;
+  background: var(--surface) !important;
+  color: var(--text) !important;
+}
+
+html[data-theme="dark"] [data-workspace-shell] .welcome-banner,
+html[data-theme="dark"] [data-workspace-shell] .staff-overview > .page-intro {
+  background:
+    radial-gradient(ellipse at 88% 8%, rgb(242 195 0 / 12%), transparent 34%),
+    linear-gradient(120deg, #10213a 0%, #142d4b 66%, #19385c 100%);
+}
+
+html[data-theme="dark"] [data-workspace-shell] .rt-Text[data-accent-color="gray"],
+html[data-theme="dark"] [data-workspace-shell] .field-hint,
+html[data-theme="dark"] [data-workspace-shell] .refresh-indicator {
+  color: var(--workspace-muted) !important;
+}
+
+html[data-theme="dark"] [data-workspace-shell] .auth-copy .auth-intro > .rt-Text[data-accent-color="gray"] {
+  color: #e5eefb !important;
+}
+
+html[data-theme="dark"] [data-workspace-shell] .auth-copy > .rt-Text[data-accent-color="gray"] {
+  color: #d0ddd2 !important;
+}
+
+html[data-theme="dark"] [data-workspace-shell] .auth-card > .auth-eyebrow {
+  color: var(--accent) !important;
+}
+
+html[data-theme="dark"] [data-workspace-shell] .candidate-table-section > .section-title,
+html[data-theme="dark"] [data-workspace-shell] .candidate-table-section .rt-TableHeader,
+html[data-theme="dark"] [data-workspace-shell] .candidate-detail,
+html[data-theme="dark"] [data-workspace-shell] .candidate-detail .profile-summary > .rt-Text,
+html[data-theme="dark"] [data-workspace-shell] .profile-editor,
+html[data-theme="dark"] [data-workspace-shell] .journey-section .consent-row,
+html[data-theme="dark"] [data-workspace-shell] .quiz-question,
+html[data-theme="dark"] [data-workspace-shell] .empty-state,
+html[data-theme="dark"] [data-workspace-shell] .shortlist-toolbar,
+html[data-theme="dark"] [data-workspace-shell] .recommendation-banner,
+html[data-theme="dark"] [data-workspace-shell] .conversation-snippet,
+html[data-theme="dark"] [data-workspace-shell] .comparison-table tbody tr:nth-child(even) {
+  border-color: var(--line) !important;
+  background: var(--surface-muted) !important;
+  color: var(--text) !important;
+}
+
+html[data-theme="dark"] [data-workspace-shell] .programme-card {
+  border-color: var(--line) !important;
+  background: var(--surface) !important;
+}
+
+html[data-theme="dark"] [data-workspace-shell] .rt-Button.rt-variant-solid:hover,
+html[data-theme="dark"] [data-workspace-shell] .auth-submit:hover:not(:disabled) {
+  background: #9dc2f2 !important;
+  color: #0a1a31 !important;
+}
+
+html[data-theme="dark"] [data-workspace-shell] .rt-Button.rt-variant-soft,
+html[data-theme="dark"] [data-workspace-shell] .auth-guest-button {
+  border-color: var(--line-strong) !important;
+  background: var(--accent-soft) !important;
+  color: var(--accent-foreground) !important;
+}
+
+html[data-theme="dark"] [data-workspace-shell] .rt-Button.rt-variant-soft {
+  background-color: var(--accent-soft) !important;
+  color: var(--accent-foreground) !important;
+}
+
+html[data-theme="dark"] [data-workspace-shell] .rt-Button.rt-variant-soft:hover,
+html[data-theme="dark"] [data-workspace-shell] .auth-guest-button:hover {
+  background: #29415e !important;
+}
+
+html[data-theme="dark"] [data-workspace-shell] .rt-TextFieldInput::placeholder,
+html[data-theme="dark"] [data-workspace-shell] .rt-TextAreaInput::placeholder {
+  color: var(--workspace-muted) !important;
+  opacity: 1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-workspace-shell] *,
+  [data-workspace-shell] [class],
+  [data-workspace-shell] *::before,
+  [data-workspace-shell] *::after {
+    animation-duration: .01ms !important;
+    animation-iteration-count: 1 !important;
+    scroll-behavior: auto !important;
+    transition: none !important;
+  }
+}
+
+[data-workspace-shell] .workspace-header {
+  min-height: 76px;
+  padding-inline: clamp(20px, 4vw, 56px);
+  box-shadow: 0 8px 26px rgb(22 44 77 / 6%);
+}
+
+[data-workspace-shell] .workspace-navigation {
+  gap: 7px;
+}
+
+[data-workspace-shell] .workspace-nav-item {
+  min-height: 42px;
+  padding-inline: 14px;
+  border-radius: 9px 9px 0 0;
+  font-size: 13px;
+}
+
+[data-workspace-shell] .workspace-nav-item.active {
+  background: var(--accent-soft);
+}
+
+[data-workspace-shell] .workspace-account {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  max-width: 230px;
+  padding: 5px 12px 5px 5px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface-muted);
+  text-align: left;
+}
+
+[data-workspace-shell] .workspace-avatar {
+  width: 34px;
+  height: 34px;
+  flex: 0 0 34px;
+  display: grid;
+  place-items: center;
+  border: 1px solid color-mix(in srgb, var(--accent) 18%, transparent);
+  border-radius: 50%;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 750;
+  letter-spacing: .04em;
+}
+
+[data-workspace-shell] .workspace-account-copy {
+  min-width: 0;
+  display: grid;
+  gap: 2px;
+  text-align: left;
+}
+
+[data-workspace-shell] .workspace-account-copy strong {
+  overflow: hidden;
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 700;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+[data-workspace-shell] .workspace-account-copy small {
+  overflow: hidden;
+  color: var(--text-secondary);
+  font-size: 10px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+[data-workspace-shell] .workspace-theme-toggle,
+[data-workspace-shell] .workspace-menu-toggle,
+[data-workspace-shell] .workspace-header-action,
+[data-workspace-shell] .workspace-signout {
+  min-height: 40px;
+  border-radius: 9px;
+}
+
+[data-workspace-shell] .workspace-theme-toggle,
+[data-workspace-shell] .workspace-menu-toggle {
+  width: 40px;
+  height: 40px;
+}
+
+[data-workspace-shell] .page-wrap {
+  width: min(1320px, calc(100% - 72px));
+  padding-top: clamp(30px, 4vw, 48px);
+  padding-bottom: 72px;
+}
+
+[data-workspace-shell] .page-transition {
+  gap: 24px;
+}
+
+[data-workspace-shell] .page-intro {
+  margin-bottom: 8px;
+}
+
+[data-workspace-shell] .page-intro h1 {
+  font-size: clamp(2.15rem, 3.4vw, 3rem) !important;
+}
+
+[data-workspace-shell] .journey-section,
+[data-workspace-shell] .profile-editor,
+[data-workspace-shell] .chat-panel,
+[data-workspace-shell] .aside-card,
+[data-workspace-shell] .candidate-detail {
+  border-radius: 18px !important;
+  box-shadow: 0 12px 34px rgb(22 44 77 / 7%) !important;
+}
+
+[data-workspace-shell] .journey-section,
+[data-workspace-shell] .profile-editor {
+  padding: clamp(22px, 2.8vw, 32px);
+}
+
+[data-workspace-shell] .section-title {
+  gap: 18px;
+}
+
+[data-workspace-shell] .section-title h2,
+[data-workspace-shell] .section-title h3 {
+  font-size: 1.2rem;
+}
+
+[data-workspace-shell] .metric-card {
+  min-height: 138px;
+  border-radius: 17px !important;
+}
+
+[data-workspace-shell] .metric-card::after {
+  height: 4px;
+  background: linear-gradient(90deg, var(--brand-blue), #4e82bf 72%, var(--brand-yellow));
+}
+
+[data-workspace-shell] .welcome-banner {
+  min-height: 320px;
+  padding: clamp(30px, 4vw, 54px);
+  border-radius: 22px;
+  box-shadow: 0 22px 54px rgb(13 47 96 / 18%);
+}
+
+[data-workspace-shell] .welcome-banner .rt-Text[data-accent-color="gray"],
+[data-workspace-shell] .welcome-side .rt-Text[data-accent-color="gray"] {
+  color: #e5eefb !important;
+}
+
+[data-workspace-shell] .welcome-side .rt-Heading {
+  color: #ffffff !important;
+}
+
+[data-workspace-shell] .welcome-side .progress-heading strong {
+  color: #ffe28a;
+}
+
+[data-workspace-shell] .welcome-side .progress-track {
+  height: 8px;
+  border: 1px solid rgb(255 255 255 / 12%);
+  background: rgb(255 255 255 / 20%);
+}
+
+[data-workspace-shell] .welcome-side .progress-track > div {
+  border-radius: inherit;
+  background: linear-gradient(90deg, #f2c300, #ffe28a);
+}
+
+[data-workspace-shell] .welcome-side .progress-milestones {
+  color: #d7e4f5;
+  font-size: 11px;
+}
+
+[data-workspace-shell] .welcome-side .progress-milestones .complete {
+  color: #ffe28a;
+}
+
+[data-workspace-shell] .next-action-card {
+  padding: 17px;
+  border-radius: 13px;
+  background: rgb(255 255 255 / 12%);
+}
+
+[data-workspace-shell] .next-action-card .rt-Text[data-accent-color="gray"] {
+  color: #e5eefb !important;
+}
+
+[data-workspace-shell] .next-action-card .rt-Heading {
+  color: #ffffff !important;
+}
+
+[data-workspace-shell] .next-action-card .rt-Button {
+  min-height: 40px;
+  background: #f2c300 !important;
+  color: #14243a !important;
+}
+
+[data-workspace-shell] .candidate-overview .next-step {
+  min-height: 164px;
+  border-radius: 12px;
+  padding: 13px 18px 13px 0;
+}
+
+[data-workspace-shell] .candidate-overview .next-step:hover {
+  background: var(--surface-muted);
+}
+
+[data-workspace-shell] .candidate-overview .step-number {
+  border: 1px solid var(--line);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+[data-workspace-shell] .candidate-table-section .rt-TableRoot {
+  overflow: hidden;
+  border-radius: 0 0 16px 16px;
+}
+
+[data-workspace-shell] .candidate-table-section .rt-TableColumnHeaderCell {
+  color: var(--workspace-muted);
+  font-size: 11px;
+}
+
+[data-workspace-shell] .candidate-table-section .rt-TableCell {
+  padding-block: 17px;
+}
+
+[data-workspace-shell] .candidate-table-section .rt-TableRow {
+  transition: background-color 150ms ease;
+}
+
+[data-workspace-shell] .candidate-table-section .rt-TableRow:hover {
+  background: var(--surface-muted);
+}
+
+[data-workspace-shell] .field-label {
+  font-size: 13px;
+  font-weight: 650;
+}
+
+[data-workspace-shell] .rt-TextFieldRoot,
+[data-workspace-shell] .rt-TextAreaRoot,
+[data-workspace-shell] .rt-SelectTrigger {
+  min-height: 44px;
+  border-radius: 10px !important;
+}
+
+[data-workspace-shell] .rt-TextAreaRoot {
+  min-height: 96px;
+}
+
+[data-workspace-shell] .programme-card {
+  display: flex !important;
+  flex-direction: column;
+  align-items: stretch;
+  min-height: 280px;
+  padding: 24px !important;
+  border-radius: 17px !important;
+}
+
+[data-workspace-shell] .profile-editor {
+  scroll-margin-top: 92px;
+}
+
+[data-workspace-shell] .programme-card > .rt-Heading {
+  color: var(--foreground) !important;
+  font-size: 1.3rem !important;
+}
+
+[data-workspace-shell] .programme-card > .rt-Text:nth-of-type(1) {
+  color: var(--text-secondary) !important;
+  font-size: 13px !important;
+}
+
+[data-workspace-shell] .programme-summary {
+  color: var(--text) !important;
+  font-size: 14px !important;
+  line-height: 1.55 !important;
+}
+
+[data-workspace-shell] .programme-card > .rt-Flex .rt-Badge {
+  font-size: 12px;
+}
+
+[data-workspace-shell] .programme-card > .rt-Button:last-child {
+  min-height: 42px;
+}
+
+[data-workspace-shell] .appointment-slots {
+  display: grid;
+  gap: 10px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+
+[data-workspace-shell] .appointment-slots > .rt-Text {
+  color: var(--foreground) !important;
+  font-size: 13px !important;
+}
+
+[data-workspace-shell] .appointment-slots > .empty-state {
+  min-height: 0;
+  padding: 14px;
+  border-style: solid;
+  background: var(--surface-muted) !important;
+}
+
+[data-workspace-shell] .aside-card > .empty-state {
+  min-height: 0;
+  padding: 14px;
+  border-style: solid;
+  background: var(--surface-muted) !important;
+}
+
+[data-workspace-shell] .guest-chat .chat-messages {
+  min-height: 0;
+}
+
+[data-workspace-shell] .guest-chat .chat-welcome {
+  min-height: 0;
+  margin-block: auto;
+}
+
+[data-workspace-shell] .empty-state {
+  border-radius: 14px;
+  background: var(--surface-muted) !important;
+}
+
+[data-workspace-shell] .page-alert {
+  border-radius: 12px;
+  box-shadow: 0 6px 20px rgb(22 44 77 / 5%);
+}
+
+@media (max-width: 760px) {
+  [data-workspace-shell] .page-wrap {
+    width: calc(100% - 32px);
+    padding-top: 26px;
+    padding-bottom: 48px;
+  }
+
+  [data-workspace-shell] .workspace-account {
+    display: flex;
+    width: 38px;
+    height: 38px;
+    flex: 0 0 38px;
+    justify-content: center;
+    padding: 2px;
+    border: 0;
+    background: transparent;
+  }
+
+  [data-workspace-shell] .workspace-account-copy {
+    display: none;
+  }
+
+  [data-workspace-shell] .workspace-avatar {
+    width: 34px;
+    height: 34px;
+  }
+
+  [data-workspace-shell] .welcome-banner {
+    min-height: 0;
+    padding: 26px;
+  }
+
+  [data-workspace-shell] .candidate-overview .next-step {
+    min-height: 0;
+    padding: 15px 8px;
+  }
+
+  [data-workspace-shell] .journey-section,
+  [data-workspace-shell] .profile-editor {
+    padding: 20px;
+  }
+}
+
+html[data-theme="dark"] [data-workspace-shell] .workspace-account {
+  border-color: var(--line);
+  background: var(--surface-muted);
+}
+
+html[data-theme="dark"] [data-workspace-shell] .welcome-banner .rt-Text[data-accent-color="gray"],
+html[data-theme="dark"] [data-workspace-shell] .welcome-side .rt-Text[data-accent-color="gray"],
+html[data-theme="dark"] [data-workspace-shell] .next-action-card .rt-Text[data-accent-color="gray"] {
+  color: #e5eefb !important;
+}
+
+html[data-theme="dark"] [data-workspace-shell] .next-action-card .rt-Button {
+  background: #f2c300 !important;
+  color: #14243a !important;
 }

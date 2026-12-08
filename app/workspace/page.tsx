@@ -59,6 +59,10 @@ import {
   roleLabel,
   User,
 } from "@/lib/api";
+import {
+  WorkspaceHeader,
+  WorkspaceNavigationItem,
+} from "@/components/workspace-header";
 
 type View = "overview" | "conversation" | "programmes" | "journey" | "candidates" | "knowledge";
 
@@ -293,8 +297,12 @@ function AuthScreen({
   }
 
   return (
-    <main className="auth-page" id="main-content">
+    <main className="auth-page" id="main-content" data-workspace-shell>
       <a className="skip-link" href="#auth-form">Skip to sign in</a>
+      <WorkspaceHeader
+        className="workspace-auth-header"
+        action={{ label: "Visit NAU website", href: "/" }}
+      />
       <section className="auth-copy">
         <HeroSpotlight />
         <Image
@@ -305,10 +313,6 @@ function AuthScreen({
           priority
           sizes="(max-width: 760px) 100vw, 58vw"
         />
-        <a className="brand-lockup" href="/" aria-label="SmartCampus AI home">
-          <span className="brand-mark">S</span>
-          <span>SmartCampus <b>AI</b></span>
-        </a>
         <div className="auth-intro">
           <Heading size="8" className="auth-heading"><motion.span initial={reduceMotion ? false : { opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: reduceMotion ? 0 : 0.55, ease: [0.22, 1, 0.36, 1] }} key={mode}>{mode === "login" ? "Find your next step." : "Start with a clear direction."}</motion.span></Heading>
           <Text as="p" size="4" color="gray">
@@ -368,7 +372,15 @@ function AuthScreen({
   );
 }
 
-function GuestChat({ onCreateAccount }: { onCreateAccount: () => void }) {
+function GuestChat({
+  onCreateAccount,
+  user,
+  onSignOut,
+}: {
+  onCreateAccount: () => void;
+  user?: User | null;
+  onSignOut?: () => void;
+}) {
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [conversationId, setConversationId] = useState<number | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
@@ -437,12 +449,16 @@ function GuestChat({ onCreateAccount }: { onCreateAccount: () => void }) {
   }
 
   return (
-    <main className="guest-page" id="main-content">
+    <main className="guest-page" id="main-content" data-workspace-shell>
       <a className="skip-link" href="#guest-chat">Skip to conversation</a>
-      <header className="guest-header">
-        <a className="brand-lockup" href="/"><span className="brand-mark">S</span><span>SmartCampus <b>AI</b></span></a>
-        <Button variant="soft" onClick={onCreateAccount}>Create an account</Button>
-      </header>
+      <WorkspaceHeader
+        user={user}
+        action={{
+          label: user ? "Return to workspace" : "Create an account",
+          onClick: onCreateAccount,
+        }}
+        onSignOut={user ? onSignOut : undefined}
+      />
       <div className="guest-content">
         <section className="guest-intro">
           <Badge color="blue" variant="soft">No account needed to begin</Badge>
@@ -990,7 +1006,7 @@ function ChatView({
             Confirm or decline a time already proposed by your coordinator. This does not book a new appointment.
           </Text>
           {pendingAppointments.length === 0 ? (
-            <Text size="2" color="gray">There are no proposed appointment times waiting for your response.</Text>
+            <div className="empty-state"><Text size="2" color="gray">There are no proposed appointment times waiting for your response.</Text></div>
           ) : pendingAppointments.map((appointment) => (
               <div className="review-block stack-form" key={appointment.id}>
                 <Text size="2" weight="bold">
@@ -1562,17 +1578,18 @@ function CandidateJourney({
               )}
             </div>
           )) : <div className="empty-state"><Text size="2" color="gray">No interview time has been proposed.</Text></div>}
-          <Separator size="4" />
-          <Text size="2" weight="bold">Available interview slots</Text>
-          {appointmentSlots.length ? appointmentSlots.map((slot) => (
-            <div className="appointment-item" key={slot.id}>
-              <Text weight="bold" size="2">{dateLabel(slot.starts_at)}</Text>
-              <Text size="1" color="gray">{slot.duration_minutes} minutes / {slot.mode === "online" ? "Online" : slot.location || "On campus"}</Text>
-              <Button size="1" onClick={() => void bookAppointmentSlot(slot.id)} disabled={bookingSlotId !== null}>
-                {bookingSlotId === slot.id ? "Booking…" : "Book this slot"}
-              </Button>
-            </div>
-          )) : <Text size="2" color="gray">No future interview slots are currently published.</Text>}
+          <section className="appointment-slots" aria-label="Available interview slots">
+            <Text size="2" weight="bold">Available interview slots</Text>
+            {appointmentSlots.length ? appointmentSlots.map((slot) => (
+              <div className="appointment-item" key={slot.id}>
+                <Text weight="bold" size="2">{dateLabel(slot.starts_at)}</Text>
+                <Text size="1" color="gray">{slot.duration_minutes} minutes / {slot.mode === "online" ? "Online" : slot.location || "On campus"}</Text>
+                <Button size="1" onClick={() => void bookAppointmentSlot(slot.id)} disabled={bookingSlotId !== null}>
+                  {bookingSlotId === slot.id ? "Booking…" : "Book this slot"}
+                </Button>
+              </div>
+            )) : <div className="empty-state"><Text size="2" color="gray">No future interview slots are currently published.</Text></div>}
+          </section>
           {appointmentSlotError && <p className="inline-error" role="alert">{appointmentSlotError}</p>}
         </Card>
         <Card className="aside-card">
@@ -2969,23 +2986,33 @@ function AppWorkspace() {
   useEffect(() => {
     let active = true;
     const token = sessionStorage.getItem("smartcampus_token");
+    const requestedGuestChat = new URLSearchParams(window.location.search).get("mode") === "guest";
     if (!token) {
-      setGuestMode(
-        Boolean(
-          sessionStorage.getItem("smartcampus_guest_id") &&
-            sessionStorage.getItem("smartcampus_guest_token"),
-        ),
+      const savedGuestSession = Boolean(
+        sessionStorage.getItem("smartcampus_guest_id") &&
+          sessionStorage.getItem("smartcampus_guest_token"),
       );
+      setGuestMode(requestedGuestChat || savedGuestSession);
       setLoading(false);
       return () => { active = false; };
     }
     void api<User>("/api/auth/me", {}, token)
       .then((authenticatedUser) => {
-        if (active) setUser(authenticatedUser);
+        if (active) {
+          setUser(authenticatedUser);
+          if (requestedGuestChat && authenticatedUser.role === "candidate") {
+            setView("conversation");
+          } else if (requestedGuestChat) {
+            setGuestMode(true);
+          }
+        }
       })
       .catch(() => {
         sessionStorage.removeItem("smartcampus_token");
-        if (active) setLoading(false);
+        if (active) {
+          setGuestMode(requestedGuestChat);
+          setLoading(false);
+        }
       });
     return () => { active = false; };
   }, []);
@@ -3022,13 +3049,18 @@ function AppWorkspace() {
   }, [shortlistKey, shortlistOwner, shortlistedIds]);
 
   useEffect(() => {
-    if (view !== "overview" || !shouldFocusProfile.current) return;
-    shouldFocusProfile.current = false;
-    const frame = window.requestAnimationFrame(() => {
-      document.getElementById("profile-editor")?.scrollIntoView({ behavior: "smooth" });
-    });
-    return () => window.cancelAnimationFrame(frame);
-  }, [view]);
+    if (view === "overview" && shouldFocusProfile.current) {
+      shouldFocusProfile.current = false;
+      const frame = window.requestAnimationFrame(() => {
+        document.getElementById("profile-editor")?.scrollIntoView({
+          behavior: reduceMotion ? "auto" : "smooth",
+        });
+      });
+      return () => window.cancelAnimationFrame(frame);
+    }
+
+    window.scrollTo({ top: 0, behavior: reduceMotion ? "auto" : "smooth" });
+  }, [view, reduceMotion]);
 
   useEffect(() => {
     function onNavigate(event: Event) {
@@ -3114,29 +3146,40 @@ function AppWorkspace() {
     if (user.role === "admin") items.push({ id: "knowledge", label: "Knowledge sources" });
     return items;
   }, [user]);
+  const workspaceNavigation: WorkspaceNavigationItem[] = [
+    ...nav.map((item) => ({
+      id: item.id,
+      label: item.label,
+      active: view === item.id,
+      onClick: () => setView(item.id),
+    })),
+    ...(user?.role === "admin"
+      ? [{
+          id: "public-requests",
+          label: "Public requests",
+          href: "/workspace/admin-inquiries",
+        }]
+      : []),
+  ];
 
   if (loading) {
     return <main className="loading-page"><Spinner size="3" /><Text size="2" color="gray">Loading your workspace…</Text></main>;
   }
-  if (!user && guestMode) return <GuestChat onCreateAccount={() => setGuestMode(false)} />;
+  if (guestMode) {
+    return (
+      <GuestChat
+        user={user}
+        onCreateAccount={() => setGuestMode(false)}
+        onSignOut={logout}
+      />
+    );
+  }
   if (!user) return <AuthScreen onLogin={login} onStartGuest={startGuest} onBackToGuest={() => setGuestMode(true)} hasGuestConversation={Boolean(sessionStorage.getItem("smartcampus_guest_id"))} />;
 
   return (
-    <main className="app-shell" id="main-content">
+    <main className="app-shell" id="main-content" data-workspace-shell>
       <a className="skip-link" href="#page-content">Skip to content</a>
-      <header className="topbar">
-        <a className="brand-lockup" href="/" aria-label="SmartCampus AI home">
-          <span className="brand-mark">S</span><span>SmartCampus <b>AI</b></span>
-        </a>
-        <nav className="main-nav" aria-label="Main navigation">
-          {nav.map((item) => <button key={item.id} className={`nav-item ${view === item.id ? "active" : ""}`} aria-current={view === item.id ? "page" : undefined} onClick={() => setView(item.id)}>{item.label}</button>)}
-          {user.role === "admin" && <a className="nav-item" href="/workspace/admin-inquiries">Public requests</a>}
-        </nav>
-        <div className="account-controls">
-          <div className="account-meta"><span>{user.name}</span><small>{roleLabel(user.role)}</small></div>
-          <Button variant="soft" size="2" onClick={logout}>Sign out</Button>
-        </div>
-      </header>
+      <WorkspaceHeader navigation={workspaceNavigation} user={user} onSignOut={logout} />
       <div className="page-wrap" id="page-content">
         {pageError && <div className="page-alert" role="alert"><Text size="2">{pageError}</Text><Button size="1" variant="soft" onClick={() => void refresh()}>Retry</Button></div>}
         {shortlistError && <div className="page-alert" role="alert"><Text size="2">{shortlistError}</Text><Button size="1" variant="soft" onClick={retryShortlist}>Retry saved programmes</Button></div>}

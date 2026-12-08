@@ -76,6 +76,9 @@ Set-Location 'D:\Testfarm\CompusAI\backend'
 Open `http://localhost:3000` for the public NAU website. The existing
 SmartCampus orientation workspace is available at `http://localhost:3000/workspace`;
 administrator-only public form submissions are at `/workspace/admin-inquiries`.
+Use `/workspace?mode=guest` to open the live guest AI conversation from the
+public assistant entry point. Authentication, guest chat, candidate, staff, and
+administrator screens share the NAU workspace header and saved theme setting.
 Interactive API documentation is at
 `http://127.0.0.1:8000/docs`. Stop each server with `Ctrl+C` in its terminal.
 
