@@ -196,8 +196,9 @@ documentation or source control.
   candidate slot listing/booking, idempotent and competing bookings, schedule
   conflicts, and slot withdrawal. Interview coverage includes adaptive
   follow-ups, response validation, and withholding unsubmitted answers.
-- Latest frontend typecheck: `npm run typecheck` passed after the public site
-  and form-validation changes.
+- Latest frontend typecheck: `npm run typecheck` passed after candidate-dossier
+  search/status filters and interview visibility were added; `npm run build`
+  also passed.
 - Full Alembic upgrade to `0012_public_submissions` passed against a disposable
   SQLite database; the configured SQLite and PostgreSQL databases were not
   changed. The previous `0006_orient_profile` duplicate-column issue was fixed
@@ -241,24 +242,28 @@ The Visiora board contains 66 tasks across three sprints. All task records have
 a parent user story and a non-empty task brief. Sprint 1 remains at 11
 `READY_FOR_REVIEW` and 14 `IN_PROGRESS`; all 25 have point estimates and
 submitted proofs. After this audit, Sprint 2 has 21 `READY_FOR_REVIEW` and 7
-`IN_PROGRESS`; the 24 missing estimates are now filled. Sprint 3 has 11
-`READY_FOR_REVIEW` and 2 `IN_PROGRESS`; all 13 tasks now have point estimates
-and owners.
+`IN_PROGRESS`; the 24 missing estimates are now filled. Sprint 3 has 12
+`READY_FOR_REVIEW` and 1 `IN_PROGRESS`; all 13 tasks have point estimates and
+owners.
 
 The Sprint 2 tasks kept in progress are SA-63, SA-66, SA-70, SA-71, SA-78,
 SA-79 and SA-80. They still need a broader privacy/security review, adviser and
 candidate validation, evidence-upload and equivalence-scoring requirements,
 or institution-approved interview questions and assessment criteria. The
-Sprint 3 tasks kept in progress are SA-97 (candidate filtering is not
-implemented) and SA-101 (full pilot end-to-end acceptance remains incomplete).
-Newly moved review-ready tasks have implementation notes recorded in the
-board; attach GitHub commit proofs after the current code changes are pushed.
+only Sprint 3 task kept in progress is SA-101 (full pilot end-to-end acceptance
+remains incomplete). SA-97 moved to review after the staff candidate table
+gained search by name/email/programme, request-status filters, per-request
+statuses, and the next scheduled interview. Its board notes record commit
+`3cb48dc` and the successful frontend typecheck/build; institution-approved
+pilot-data validation remains pending.
 
 Sprint 3 ownership is balanced across Rabie Baccouch (SA-86/89/90/96), Ahmed
 Raissi (SA-83/84/87/101), and Jihene Kachouri (SA-93/94/97/100/102). The
 current account is a student account, so it can submit work for review but
 cannot give teacher approval or mark tasks `DONE`. No task should be closed
-without reviewer approval.
+without reviewer approval. Proof submission is limited to the task assignee:
+the current account cannot attach proof to SA-97 while it remains assigned to
+Jihene, so she should add the pushed commit as proof.
 
 Repository evidence supports the chat, guest-account linking, catalogue,
 orientation, document lifecycle, agent-policy, pre-registration, and
@@ -305,8 +310,8 @@ deployment approvals are available. See “Remaining work and cautions” below.
   the target environment. Existing automated tests are not a security
   certification.
 - Visiora status for SA-76 was moved to In review after focused browser
-  acceptance. The board does not expose a proof-submission control in the task
-  view; validation evidence is recorded here.
+  acceptance. Proof submission is available only to the assigned task owner;
+  other assignees need to attach their own commit evidence.
 
 ## Related documentation
 
