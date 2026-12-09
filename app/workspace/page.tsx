@@ -32,10 +32,10 @@ import {
   ReactNode,
   useCallback,
   useEffect,
-  useMemo,
   useRef,
   useState,
 } from "react";
+import { usePathname, useRouter } from "next/navigation";
 import {
   api,
   apiBlob,
@@ -59,12 +59,64 @@ import {
   roleLabel,
   User,
 } from "@/lib/api";
+import { siteImages } from "@/lib/images";
 import {
   WorkspaceHeader,
-  WorkspaceNavigationItem,
 } from "@/components/workspace-header";
+import { WorkspaceChrome } from "@/components/workspace-chrome";
 
-type View = "overview" | "conversation" | "programmes" | "journey" | "candidates" | "knowledge";
+type View =
+  | "overview"
+  | "conversation"
+  | "programmes"
+  | "shortlist"
+  | "journey"
+  | "appointments"
+  | "documents"
+  | "notifications"
+  | "help"
+  | "profile-personal"
+  | "profile-academic"
+  | "profile-preferences"
+  | "profile-privacy"
+  | "candidates"
+  | "knowledge";
+
+const viewPaths: Record<View, string> = {
+  overview: "/workspace/overview",
+  conversation: "/workspace/chat",
+  programmes: "/workspace/programmes",
+  shortlist: "/workspace/shortlist",
+  journey: "/workspace/journey",
+  appointments: "/workspace/appointments",
+  documents: "/workspace/documents",
+  notifications: "/workspace/notifications",
+  help: "/workspace/help",
+  "profile-personal": "/workspace/profile/personal",
+  "profile-academic": "/workspace/profile/academic",
+  "profile-preferences": "/workspace/profile/preferences",
+  "profile-privacy": "/workspace/profile/privacy",
+  candidates: "/workspace/candidates",
+  knowledge: "/workspace/knowledge",
+};
+
+function viewForPath(pathname: string): View {
+  const found = Object.entries(viewPaths).find(([, path]) => path === pathname);
+  if (found) return found[0] as View;
+  return "overview";
+}
+
+function WorkspaceSkeleton() {
+  return (
+    <main className="workspace-loading" aria-label="Loading workspace">
+      <div className="workspace-skeleton-heading" />
+      <div className="workspace-skeleton-grid">
+        <div /><div /><div />
+      </div>
+      <div className="workspace-skeleton-panel" />
+    </main>
+  );
+}
 
 type Stats = {
   candidates: number;
@@ -303,27 +355,37 @@ function AuthScreen({
         className="workspace-auth-header"
         action={{ label: "Visit NAU website", href: "/" }}
       />
-      <section className="auth-copy">
+      <motion.section
+        className="auth-copy"
+        initial={reduceMotion ? false : { opacity: 0, y: 8 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ duration: reduceMotion ? 0 : 0.28, ease: "easeOut" }}
+      >
         <HeroSpotlight />
         <Image
           className="auth-campus-photo"
-          src="/students-studying.jpg"
+          src={siteImages.hero}
           alt="Students working through a project together"
           fill
           priority
           sizes="(max-width: 760px) 100vw, 58vw"
         />
         <div className="auth-intro">
-          <Heading size="8" className="auth-heading"><motion.span initial={reduceMotion ? false : { opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: reduceMotion ? 0 : 0.55, ease: [0.22, 1, 0.36, 1] }} key={mode}>{mode === "login" ? "Find your next step." : "Start with a clear direction."}</motion.span></Heading>
+          <Heading size="8" className="auth-heading"><motion.span initial={reduceMotion ? false : { opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: reduceMotion ? 0 : 0.35, ease: [0.22, 1, 0.36, 1] }} key={mode}>{mode === "login" ? "Find your next step." : "Start with a clear direction."}</motion.span></Heading>
           <Text as="p" size="4" color="gray">
             Explore study options, map your interests, and prepare for a conversation with an adviser.
           </Text>
           <div className="auth-assurance">Admissions decisions stay with your institution.</div>
         </div>
         <Text size="1" color="gray" className="auth-footnote">Sample programme details are marked and should be confirmed with IIT or ISB.</Text>
-      </section>
+      </motion.section>
 
-      <section className="auth-panel">
+      <motion.section
+        className="auth-panel"
+        initial={reduceMotion ? false : { opacity: 0, y: 8 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ duration: reduceMotion ? 0 : 0.28, ease: "easeOut", delay: reduceMotion ? 0 : 0.04 }}
+      >
         <div className="auth-card">
           <Text size="2" color="gray" className="auth-eyebrow">{mode === "login" ? "Your application workspace" : "New candidate account"}</Text>
           <Heading size="6">{mode === "login" ? "Welcome back" : "Create your account"}</Heading>
@@ -367,7 +429,7 @@ function AuthScreen({
             <Button type="button" className="auth-guest-button" variant="soft" onClick={onStartGuest}>Explore as a guest</Button>
           )}
         </div>
-      </section>
+      </motion.section>
     </main>
   );
 }
@@ -381,6 +443,7 @@ function GuestChat({
   user?: User | null;
   onSignOut?: () => void;
 }) {
+  const reduceMotion = useReducedMotion();
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [conversationId, setConversationId] = useState<number | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
@@ -459,7 +522,12 @@ function GuestChat({
         }}
         onSignOut={user ? onSignOut : undefined}
       />
-      <div className="guest-content">
+      <motion.div
+        className="guest-content"
+        initial={reduceMotion ? false : { opacity: 0, y: 8 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ duration: reduceMotion ? 0 : 0.28, ease: "easeOut" }}
+      >
         <section className="guest-intro">
           <Badge color="blue" variant="soft">No account needed to begin</Badge>
           <Heading size="7">Start with a question.</Heading>
@@ -491,7 +559,7 @@ function GuestChat({
           </form>
         </section>
         <Text size="1" color="gray">Suggestions are exploratory, not admission advice. Do not share passwords or sensitive personal information.</Text>
-      </div>
+      </motion.div>
     </main>
   );
 }
@@ -2391,14 +2459,150 @@ function CandidateWorkspace({
   if (view === "journey") {
     return <><section className="page-intro"><div><Text size="2" color="gray">Candidate workspace</Text><Heading size="7">Your next steps</Heading><Text as="p" size="3" color="gray">Manage pre-registration, equivalence review, interview preparation, and updates in one place.</Text></div></section><CandidateJourney programs={programs} registrations={registrations} equivalenceDossiers={equivalenceDossiers} appointments={appointments} notifications={notifications} onRefresh={onRefresh} onToast={onToast} /></>;
   }
+  if (view === "shortlist") {
+    return (
+      <>
+        <section className="page-intro">
+          <div><Text size="2" color="gray">Your choices</Text><Heading size="7">Programme shortlist</Heading><Text as="p" size="3" color="gray">Keep up to three options together while you compare their published details.</Text></div>
+          <Button onClick={() => window.dispatchEvent(new CustomEvent("smartcampus:navigate", { detail: "programmes" }))}>Browse programmes</Button>
+        </section>
+        <section className="journey-section workspace-route-card">
+          <div className="section-title"><div><Heading size="5">Saved programmes</Heading><Text size="2" color="gray">{shortlistedPrograms.length} of 3 saved in this browser</Text></div></div>
+          {shortlistedPrograms.length ? (
+            <ProgramList programs={shortlistedPrograms} onSelect={setProgramDetail} shortlistedIds={shortlistedIds} onToggleShortlist={onToggleShortlist} />
+          ) : (
+            <div className="workspace-empty-state">
+              <Image src={siteImages.hero} alt="" width={300} height={180} loading="lazy" />
+              <div><Heading size="4">Your shortlist is ready when you are</Heading><Text as="p" size="2" color="gray">Save programmes from the catalogue to compare options and share an orientation summary.</Text><Button onClick={() => window.dispatchEvent(new CustomEvent("smartcampus:navigate", { detail: "programmes" }))}>Explore programmes</Button></div>
+            </div>
+          )}
+        </section>
+      </>
+    );
+  }
+  if (view === "appointments") {
+    return (
+      <>
+        <section className="page-intro">
+          <div><Text size="2" color="gray">Your schedule</Text><Heading size="7">Appointments</Heading><Text as="p" size="3" color="gray">Review proposed or confirmed conversations with the admissions team.</Text></div>
+          <Button onClick={() => window.dispatchEvent(new CustomEvent("smartcampus:navigate", { detail: "journey" }))}>Explore interview options</Button>
+        </section>
+        <section className="journey-section workspace-route-card">
+          <div className="section-title"><div><Heading size="5">Upcoming and recent appointments</Heading><Text size="2" color="gray">Appointment details are provided by your institution.</Text></div></div>
+          {appointments.length ? appointments.map((appointment) => (
+            <article className="document-row" key={appointment.id}>
+              <div><Text size="2" weight="bold">{dateLabel(appointment.starts_at)}</Text><Text as="p" size="1" color="gray">{appointment.duration_minutes} minutes · {appointment.mode}{appointment.location ? ` · ${appointment.location}` : ""}</Text>{appointment.notes && <Text as="p" size="2">{appointment.notes}</Text>}</div>
+              <StatusBadge value={appointment.status} />
+            </article>
+          )) : (
+            <div className="workspace-empty-state">
+              <Image src={siteImages.studentLife.campus} alt="" width={300} height={180} loading="lazy" />
+              <div><Heading size="4">No appointments yet</Heading><Text as="p" size="2" color="gray">When your adviser proposes a meeting, it will appear here. You can review available interview options from your journey.</Text><Button onClick={() => window.dispatchEvent(new CustomEvent("smartcampus:navigate", { detail: "journey" }))}>Open my journey</Button></div>
+            </div>
+          )}
+        </section>
+      </>
+    );
+  }
+  if (view === "documents") {
+    return (
+      <>
+        <section className="page-intro"><div><Text size="2" color="gray">Application materials</Text><Heading size="7">Documents</Heading><Text as="p" size="3" color="gray">Follow the document instructions provided for your programme and application.</Text></div><Button onClick={() => window.dispatchEvent(new CustomEvent("smartcampus:navigate", { detail: "journey" }))}>Continue my application</Button></section>
+        <section className="journey-section workspace-route-card">
+          <div className="section-title"><div><Heading size="5">Document checklist</Heading><Text size="2" color="gray">Your institution will confirm which materials are required.</Text></div></div>
+          <div className="workspace-empty-state">
+            <Image src={siteImages.studentLife.engineering} alt="" width={300} height={180} loading="lazy" />
+            <div><Heading size="4">No document requests to show</Heading><Text as="p" size="2" color="gray">There are no document uploads attached to your account yet. Start or review your application to see the next steps.</Text><Button onClick={() => window.dispatchEvent(new CustomEvent("smartcampus:navigate", { detail: "journey" }))}>View application journey</Button></div>
+          </div>
+        </section>
+      </>
+    );
+  }
+  if (view === "notifications") {
+    return (
+      <>
+        <section className="page-intro"><div><Text size="2" color="gray">Workspace updates</Text><Heading size="7">Notifications</Heading><Text as="p" size="3" color="gray">See delivery updates related to your application and adviser communications.</Text></div><Button onClick={() => window.dispatchEvent(new CustomEvent("smartcampus:navigate", { detail: "journey" }))}>Review application</Button></section>
+        <section className="journey-section workspace-route-card">
+          <div className="section-title"><div><Heading size="5">Recent updates</Heading><Text size="2" color="gray">Updates are refreshed from your account.</Text></div><Button variant="soft" onClick={() => void onRefresh()}>Refresh</Button></div>
+          {notifications.length ? notifications.map((notification) => (
+            <article className="document-row" key={notification.id}>
+              <div><Text size="2" weight="bold">{notification.subject}</Text><Text as="p" size="1" color="gray">{dateLabel(notification.created_at)}</Text>{notification.error && <Text as="p" size="2" color="gray">{notification.error}</Text>}</div>
+              <StatusBadge value={notification.delivery_status} />
+            </article>
+          )) : (
+            <div className="workspace-empty-state">
+              <Image src={siteImages.studentLife.campus} alt="" width={300} height={180} loading="lazy" />
+              <div><Heading size="4">You’re all caught up</Heading><Text as="p" size="2" color="gray">New application and adviser updates will appear here.</Text><Button onClick={() => window.dispatchEvent(new CustomEvent("smartcampus:navigate", { detail: "conversation" }))}>Ask the AI a question</Button></div>
+            </div>
+          )}
+        </section>
+      </>
+    );
+  }
+  if (view === "help") {
+    return (
+      <>
+        <section className="page-intro"><div><Text size="2" color="gray">Support</Text><Heading size="7">Help centre</Heading><Text as="p" size="3" color="gray">Find answers about your orientation workspace and where to get official guidance.</Text></div><Button onClick={() => window.dispatchEvent(new CustomEvent("smartcampus:navigate", { detail: "conversation" }))}>Ask SmartCampus AI</Button></section>
+        <section className="journey-section workspace-route-card">
+          <Heading size="5">Frequently asked questions</Heading>
+          <div className="workspace-help-list">
+            <details><summary>Are programme suggestions admission decisions?</summary><p>No. Suggestions help you explore published information. Only the relevant academic team can confirm eligibility or make an admission decision.</p></details>
+            <details><summary>Can I save my progress?</summary><p>Your profile and application updates are associated with your account. Your shortlist is stored in this browser.</p></details>
+            <details><summary>Where can I ask about requirements?</summary><p>Use the orientation chat to prepare questions, then contact the admissions team for official and current requirements.</p></details>
+          </div>
+          <a className="workspace-help-contact" href="mailto:info@nau.tn">Contact the NAU team</a>
+        </section>
+      </>
+    );
+  }
+  if (
+    view === "profile-personal" ||
+    view === "profile-academic" ||
+    view === "profile-preferences" ||
+    view === "profile-privacy"
+  ) {
+    const profileSections = {
+      "profile-personal": { title: "Personal profile", subtitle: "Manage the details you choose to share for your orientation." },
+      "profile-academic": { title: "Academic background", subtitle: "Add your current level, qualification, and interests to guide your conversation." },
+      "profile-preferences": { title: "Conversation preferences", subtitle: "Set a preferred conversation language and share topics that matter to you." },
+      "profile-privacy": { title: "Privacy and consent", subtitle: "You control what you share. Official application and privacy questions should be discussed with your institution." },
+    } as const;
+    const section = profileSections[view];
+    if (view === "profile-privacy") {
+      return (
+        <>
+          <section className="page-intro"><div><Text size="2" color="gray">Your profile</Text><Heading size="7">{section.title}</Heading><Text as="p" size="3" color="gray">{section.subtitle}</Text></div><Button onClick={() => window.dispatchEvent(new CustomEvent("smartcampus:navigate", { detail: "profile-personal" }))}>Review profile details</Button></section>
+          <section className="journey-section workspace-route-card"><Heading size="5">Your information</Heading><Text as="p" size="2" color="gray">Only share details that help you explore your study options. Your adviser confirms how application information is used and retained.</Text><div className="document-row"><div><Text size="2" weight="bold">Consent record</Text><Text as="p" size="1" color="gray">{profile.consent_at ? `Recorded ${dateLabel(profile.consent_at)}` : "No consent record is shown in this profile."}</Text></div><StatusBadge value={profile.consent_at ? "recorded" : "not recorded"} /></div><a className="workspace-help-contact" href="mailto:info@nau.tn">Contact NAU about your information</a></section>
+        </>
+      );
+    }
+    return (
+      <>
+        <section className="page-intro"><div><Text size="2" color="gray">Your profile</Text><Heading size="7">{section.title}</Heading><Text as="p" size="3" color="gray">{section.subtitle}</Text></div></section>
+        <section className="journey-section workspace-route-card"><ProfileForm profile={profile} onSave={async (value) => { await api("/api/profile", { method: "PUT", body: jsonBody(value) }); await onRefresh(); onToast("Profile saved successfully."); }} /></section>
+      </>
+    );
+  }
   return (
     <ScrollStory className="candidate-overview scroll-story">
       <section className="welcome-banner" data-scroll-story-item>
         <div><Text size="2" color="gray">Your orientation workspace</Text><Heading size="7">Welcome, {user.name.split(" ")[0]}.</Heading><Text as="p" size="3" color="gray">Start with what interests you. The next steps can wait until you are ready.</Text><Flex gap="3" wrap="wrap"><Button onClick={() => window.dispatchEvent(new CustomEvent("smartcampus:navigate", { detail: "conversation" }))}>Talk through my options</Button><Button variant="soft" onClick={() => window.dispatchEvent(new CustomEvent("smartcampus:navigate", { detail: "programmes" }))}>Browse programmes</Button></Flex></div>
         <aside className="welcome-side">
           <div className="progress-heading"><Text size="1" weight="bold" color="gray">YOUR PROGRESS</Text><strong>{progressPercent}%</strong></div>
-          <div className="progress-track" role="progressbar" aria-label="Orientation progress" aria-valuemin={0} aria-valuemax={100} aria-valuenow={progressPercent}>
-            <motion.div initial={reduceMotion ? false : { width: 0 }} animate={{ width: `${progressPercent}%` }} transition={{ duration: reduceMotion ? 0 : 0.45, ease: "easeOut" }} />
+          <div className="progress-ring" role="progressbar" aria-label="Orientation progress" aria-valuemin={0} aria-valuemax={100} aria-valuenow={progressPercent}>
+            <svg viewBox="0 0 72 72" aria-hidden="true">
+              <circle className="progress-ring-track" cx="36" cy="36" r="30" />
+              <motion.circle
+                className="progress-ring-value"
+                cx="36"
+                cy="36"
+                r="30"
+                initial={reduceMotion ? false : { strokeDashoffset: 188.5 }}
+                animate={{ strokeDashoffset: 188.5 * (1 - progressPercent / 100) }}
+                transition={{ duration: reduceMotion ? 0 : 0.35, ease: "easeOut" }}
+              />
+            </svg>
+            <span>{progressPercent}%</span>
           </div>
           <div className="progress-milestones">
             {["Profile", "Shortlist", "Review", "Interview"].map((stage, index) => <span className={progressStages[index] ? "complete" : ""} key={stage}>{stage}</span>)}
@@ -2793,6 +2997,25 @@ function StaffWorkspace({
     }
   }
 
+  if (view === "appointments") {
+    return (
+      <>
+        <section className="page-intro"><div><Text size="2" color="gray">Admissions workspace</Text><Heading size="7">Appointments</Heading><Text as="p" size="3" color="gray">Review upcoming candidate interviews and scheduled conversations.</Text></div><Button onClick={() => void onRefresh()}>Refresh schedule</Button></section>
+        <section className="journey-section workspace-route-card"><Heading size="5">Interview schedule</Heading>{appointments.length ? appointments.map((appointment) => <div className="document-row" key={appointment.id}><div><Text size="2" weight="bold">Candidate #{appointment.user_id}</Text><Text as="p" size="1" color="gray">{dateLabel(appointment.starts_at)} · {appointment.duration_minutes} min · {appointment.mode}{appointment.location ? ` · ${appointment.location}` : ""}</Text></div><StatusBadge value={appointment.status} /></div>) : <div className="workspace-empty-state"><Image src={siteImages.studentLife.campus} alt="" width={300} height={180} loading="lazy" /><div><Heading size="4">No appointments scheduled</Heading><Text as="p" size="2" color="gray">New interviews will appear here after they are arranged with candidates.</Text><Button onClick={() => void onRefresh()}>Refresh schedule</Button></div></div>}</section>
+      </>
+    );
+  }
+  if (view === "notifications") {
+    return (
+      <>
+        <section className="page-intro"><div><Text size="2" color="gray">Admissions workspace</Text><Heading size="7">Notifications</Heading><Text as="p" size="3" color="gray">Staff communication updates for this account.</Text></div><Button onClick={() => void onRefresh()}>Refresh updates</Button></section>
+        <section className="journey-section workspace-route-card"><div className="workspace-empty-state"><Image src={siteImages.studentLife.campus} alt="" width={300} height={180} loading="lazy" /><div><Heading size="4">No notifications to display</Heading><Text as="p" size="2" color="gray">There are no staff notifications available in this workspace right now.</Text><Button onClick={() => void onRefresh()}>Refresh updates</Button></div></div></section>
+      </>
+    );
+  }
+  if (view === "help") {
+    return <section className="journey-section workspace-route-card"><div className="page-intro"><div><Text size="2" color="gray">{roleLabel(user.role)}</Text><Heading size="7">Help centre</Heading><Text as="p" size="3" color="gray">Support for admissions and workspace workflows.</Text></div></div><div className="workspace-help-list"><details><summary>Who confirms academic decisions?</summary><p>Academic decisions remain with the relevant institution’s academic team.</p></details><details><summary>Where can I manage source documents?</summary><p>Platform administrators can open Knowledge sources from the sidebar.</p></details></div><a className="workspace-help-contact" href="mailto:info@nau.tn">Contact the NAU team</a></section>;
+  }
   if (view === "programmes") return <CatalogManager programs={programs} onRefresh={onRefresh} canEdit={user.role === "admin"} />;
   if (view === "knowledge") return user.role === "admin" ? <KnowledgeManager /> : <div className="journey-section"><Heading size="5">Knowledge sources</Heading><Text color="gray">Source documents are managed by the platform administrator.</Text></div>;
   if (view === "candidates") {
@@ -2913,11 +3136,12 @@ function StaffWorkspace({
 }
 
 function AppWorkspace() {
+  const pathname = usePathname();
+  const router = useRouter();
   const [user, setUser] = useState<User | null>(null);
   const [loading, setLoading] = useState(true);
   const [guestMode, setGuestMode] = useState(false);
   const [view, setView] = useState<View>("overview");
-  const shouldFocusProfile = useRef(false);
   const [programs, setPrograms] = useState<Program[]>([]);
   const [shortlistedIds, setShortlistedIds] = useState<number[]>([]);
   const [shortlistOwner, setShortlistOwner] = useState("");
@@ -2936,6 +3160,12 @@ function AppWorkspace() {
   const isStaff = user !== null && user.role !== "candidate";
   const reduceMotion = useReducedMotion();
   const shortlistKey = user?.role === "candidate" ? `smartcampus_shortlist_${user.id}` : "";
+
+  const navigateTo = useCallback((requestedView: View | "profile") => {
+    const nextView = requestedView === "profile" ? "profile-personal" : requestedView;
+    setView(nextView);
+    router.push(viewPaths[nextView]);
+  }, [router]);
 
   const refresh = useCallback(async () => {
     if (!user) return;
@@ -3022,6 +3252,10 @@ function AppWorkspace() {
   }, [user, refresh]);
 
   useEffect(() => {
+    setView(viewForPath(pathname));
+  }, [pathname]);
+
+  useEffect(() => {
     if (!shortlistKey) {
       setShortlistOwner("");
       setShortlistedIds([]);
@@ -3049,27 +3283,17 @@ function AppWorkspace() {
   }, [shortlistKey, shortlistOwner, shortlistedIds]);
 
   useEffect(() => {
-    if (view === "overview" && shouldFocusProfile.current) {
-      shouldFocusProfile.current = false;
-      const frame = window.requestAnimationFrame(() => {
-        document.getElementById("profile-editor")?.scrollIntoView({
-          behavior: reduceMotion ? "auto" : "smooth",
-        });
-      });
-      return () => window.cancelAnimationFrame(frame);
-    }
-
     window.scrollTo({ top: 0, behavior: reduceMotion ? "auto" : "smooth" });
   }, [view, reduceMotion]);
 
   useEffect(() => {
     function onNavigate(event: Event) {
-      const requested = (event as CustomEvent<View>).detail;
-      if (requested) setView(requested);
+      const requested = (event as CustomEvent<View | "profile">).detail;
+      if (requested) navigateTo(requested);
     }
     window.addEventListener("smartcampus:navigate", onNavigate);
     return () => window.removeEventListener("smartcampus:navigate", onNavigate);
-  }, []);
+  }, [navigateTo]);
 
   useEffect(() => {
     if (!toast) return;
@@ -3084,6 +3308,7 @@ function AppWorkspace() {
     setGuestMode(false);
     setUser(authenticatedUser);
     setView("overview");
+    router.replace(viewPaths.overview);
     setLoading(true);
   }
 
@@ -3096,6 +3321,7 @@ function AppWorkspace() {
     setRegistrations([]);
     setAppointments([]);
     setView("overview");
+    router.replace("/workspace");
     setLoading(false);
   }
 
@@ -3103,6 +3329,7 @@ function AppWorkspace() {
     sessionStorage.removeItem("smartcampus_guest_id");
     sessionStorage.removeItem("smartcampus_guest_token");
     setGuestMode(true);
+    router.replace("/workspace?mode=guest");
   }
 
   function toggleShortlist(programId: number) {
@@ -3130,40 +3357,8 @@ function AppWorkspace() {
     }
   }
 
-  const nav: { id: View; label: string }[] = useMemo(() => {
-    if (!user) return [];
-    if (user.role === "candidate") return [
-      { id: "overview", label: "Overview" },
-      { id: "conversation", label: "Orientation chat" },
-      { id: "programmes", label: "Programmes" },
-      { id: "journey", label: "My journey" },
-    ];
-    const items: { id: View; label: string }[] = [
-      { id: "overview", label: "Overview" },
-      { id: "candidates", label: "Candidates" },
-      { id: "programmes", label: "Programmes" },
-    ];
-    if (user.role === "admin") items.push({ id: "knowledge", label: "Knowledge sources" });
-    return items;
-  }, [user]);
-  const workspaceNavigation: WorkspaceNavigationItem[] = [
-    ...nav.map((item) => ({
-      id: item.id,
-      label: item.label,
-      active: view === item.id,
-      onClick: () => setView(item.id),
-    })),
-    ...(user?.role === "admin"
-      ? [{
-          id: "public-requests",
-          label: "Public requests",
-          href: "/workspace/admin-inquiries",
-        }]
-      : []),
-  ];
-
   if (loading) {
-    return <main className="loading-page"><Spinner size="3" /><Text size="2" color="gray">Loading your workspace…</Text></main>;
+    return <WorkspaceSkeleton />;
   }
   if (guestMode) {
     return (
@@ -3174,72 +3369,60 @@ function AppWorkspace() {
       />
     );
   }
-  if (!user) return <AuthScreen onLogin={login} onStartGuest={startGuest} onBackToGuest={() => setGuestMode(true)} hasGuestConversation={Boolean(sessionStorage.getItem("smartcampus_guest_id"))} />;
+  if (!user) return <AuthScreen onLogin={login} onStartGuest={startGuest} onBackToGuest={() => { setGuestMode(true); router.replace("/workspace?mode=guest"); }} hasGuestConversation={Boolean(sessionStorage.getItem("smartcampus_guest_id"))} />;
 
   return (
     <main className="app-shell" id="main-content" data-workspace-shell>
       <a className="skip-link" href="#page-content">Skip to content</a>
-      <WorkspaceHeader navigation={workspaceNavigation} user={user} onSignOut={logout} />
-      <div className="page-wrap" id="page-content">
-        {pageError && <div className="page-alert" role="alert"><Text size="2">{pageError}</Text><Button size="1" variant="soft" onClick={() => void refresh()}>Retry</Button></div>}
-        {shortlistError && <div className="page-alert" role="alert"><Text size="2">{shortlistError}</Text><Button size="1" variant="soft" onClick={retryShortlist}>Retry saved programmes</Button></div>}
-        {refreshing && <div className="refresh-indicator"><Spinner size="1" /><Text size="1" color="gray">Updating workspace…</Text></div>}
-        <AnimatePresence mode="wait" initial={false}>
-          <motion.div
-            className="page-transition"
-            key={view}
-            initial={reduceMotion ? false : { opacity: 0, y: 8 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={reduceMotion ? { opacity: 1 } : { opacity: 0, y: -4 }}
-            transition={{ duration: reduceMotion ? 0 : 0.2, ease: "easeOut" }}
-          >
-            {user.role === "candidate" ? (
-              <CandidateWorkspace
-                user={user}
-                profile={profile}
-                programs={programs}
-                shortlistedIds={shortlistedIds}
-                onToggleShortlist={toggleShortlist}
-                registrations={registrations}
-                equivalenceDossiers={equivalenceDossiers}
-                appointments={appointments}
-                notifications={notifications}
-                onRefresh={refresh}
-                onToast={setToast}
-                onEditProfile={() => {
-                  shouldFocusProfile.current = true;
-                  if (view === "overview") {
-                    window.requestAnimationFrame(() => {
-                      document.getElementById("profile-editor")?.scrollIntoView({ behavior: reduceMotion ? "auto" : "smooth" });
-                    });
-                  } else {
-                    setView("overview");
-                  }
-                }}
-                view={view}
-              />
-            ) : (
-              <StaffWorkspace
-                user={user}
-                view={view}
-                programs={programs}
-                candidates={candidates}
-                registrations={registrations}
-                equivalenceDossiers={equivalenceDossiers}
-                stats={stats}
-                quizzes={quizzes}
-                appointments={appointments}
-                onRefresh={refresh}
-              />
-            )}
-          </motion.div>
-        </AnimatePresence>
-      </div>
+      <WorkspaceChrome pathname={pathname || "/workspace/overview"} user={user} notificationCount={notifications.length} onSignOut={logout}>
+        <div id="page-content">
+          {pageError && <div className="page-alert" role="alert"><Text size="2">{pageError}</Text><Button size="1" variant="soft" onClick={() => void refresh()}>Retry</Button></div>}
+          {shortlistError && <div className="page-alert" role="alert"><Text size="2">{shortlistError}</Text><Button size="1" variant="soft" onClick={retryShortlist}>Retry saved programmes</Button></div>}
+          {refreshing && <div className="refresh-indicator"><Spinner size="1" /><Text size="1" color="gray">Updating workspace…</Text></div>}
+          <AnimatePresence mode="wait" initial={false}>
+            <motion.div
+              className="page-transition"
+              key={view}
+              initial={reduceMotion ? false : { opacity: 0, y: 8 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={reduceMotion ? { opacity: 1 } : { opacity: 0, y: -4 }}
+              transition={{ duration: reduceMotion ? 0 : 0.2, ease: "easeOut" }}
+            >
+              {user.role === "candidate" ? (
+                <CandidateWorkspace
+                  user={user}
+                  profile={profile}
+                  programs={programs}
+                  shortlistedIds={shortlistedIds}
+                  onToggleShortlist={toggleShortlist}
+                  registrations={registrations}
+                  equivalenceDossiers={equivalenceDossiers}
+                  appointments={appointments}
+                  notifications={notifications}
+                  onRefresh={refresh}
+                  onToast={setToast}
+                  onEditProfile={() => navigateTo("profile-personal")}
+                  view={view}
+                />
+              ) : (
+                <StaffWorkspace
+                  user={user}
+                  view={view}
+                  programs={programs}
+                  candidates={candidates}
+                  registrations={registrations}
+                  equivalenceDossiers={equivalenceDossiers}
+                  stats={stats}
+                  quizzes={quizzes}
+                  appointments={appointments}
+                  onRefresh={refresh}
+                />
+              )}
+            </motion.div>
+          </AnimatePresence>
+        </div>
+      </WorkspaceChrome>
       {toast && <div className="toast-message" role="status">{toast}<button onClick={() => setToast("")} aria-label="Dismiss notification">×</button></div>}
-      <footer className="app-footer">
-        <span>SmartCampus AI</span>
-        <span>Orientation suggestions require academic review. Sample data is not official.</span>
-      </footer>
     </main>
   );
 }

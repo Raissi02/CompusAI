@@ -13,7 +13,7 @@ import {
   Sun,
   X,
 } from "lucide-react";
-import { AnimatePresence, motion, useReducedMotion } from "motion/react";
+import { AnimatePresence, animate, motion, useMotionValue, useReducedMotion, useTransform } from "motion/react";
 import { FormEvent, useEffect, useState } from "react";
 import { Button, Dialog, Text, TextField } from "@radix-ui/themes";
 import {
@@ -28,6 +28,7 @@ import {
   publicAdmissionSchema,
   publicContactSchema,
 } from "@/lib/public-forms";
+import { institutionImages, siteImages } from "@/lib/images";
 import { SiteLanguage, useSitePreferences } from "@/lib/site-preferences";
 
 const copy = {
@@ -242,15 +243,79 @@ const programs = [
 ];
 
 const institutions = [
-  { key: "iit", label: "IIT", descriptionKey: "institutionIit", href: "https://iit.tn", image: "/students-studying.jpg", logo: "/images/brand/logo-iit-blanc.webp" },
-  { key: "isb", label: "ISB", descriptionKey: "institutionIsb", href: "https://isb.tn", image: "/images/brand/isb-campus.webp", logo: "/images/brand/logo-isb.webp" },
-  { key: "isa", label: "ISA", descriptionKey: "institutionIsa", href: "https://isa.tn" },
-  { key: "health", label: "2i2s", descriptionKey: "institutionHealth", href: "https://2i2s.tn" },
-  { key: "executive", label: "NAU Executive", descriptionKey: "institutionExecutive", href: "https://nauexecutive.com" },
+  { key: "iit", label: "IIT", descriptionKey: "institutionIit", href: "https://iit.tn", visual: institutionImages.iit },
+  { key: "isb", label: "ISB", descriptionKey: "institutionIsb", href: "https://isb.tn", visual: institutionImages.isb },
+  { key: "isa", label: "ISA", descriptionKey: "institutionIsa", href: "https://isa.tn", visual: institutionImages.isa },
+  { key: "health", label: "2i2s", descriptionKey: "institutionHealth", href: "https://2i2s.tn", visual: institutionImages.health },
+  { key: "executive", label: "NAU Executive", descriptionKey: "institutionExecutive", href: "https://nauexecutive.com", visual: institutionImages.executive },
 ];
 
 function displayNewsDate(value: string, language: SiteLanguage) {
   return new Intl.DateTimeFormat(language, { dateStyle: "medium" }).format(new Date(value));
+}
+
+function AnimatedCounter({ value, reduceMotion }: { value: number; reduceMotion: boolean | null }) {
+  const count = useMotionValue(0);
+  const rounded = useTransform(count, (current) => String(Math.round(current)).padStart(2, "0"));
+
+  useEffect(() => {
+    if (reduceMotion) {
+      count.set(value);
+      return;
+    }
+    const controls = animate(count, value, { duration: 0.35, ease: "easeOut" });
+    return () => controls.stop();
+  }, [count, reduceMotion, value]);
+
+  return <motion.strong>{rounded}</motion.strong>;
+}
+
+function InstitutionCard({
+  institution,
+  description,
+  language,
+}: {
+  institution: (typeof institutions)[number];
+  description: string;
+  language: SiteLanguage;
+}) {
+  const [imageFailed, setImageFailed] = useState(false);
+  const [logoFailed, setLogoFailed] = useState(false);
+  const logo = "logo" in institution.visual ? institution.visual.logo : undefined;
+  const logoAlt = "logoAlt" in institution.visual ? institution.visual.logoAlt : `${institution.label} logo`;
+
+  return (
+    <a className="site-institution-card has-image" href={institution.href} target="_blank" rel="noreferrer">
+      {imageFailed ? (
+        <span className="site-institution-fallback" aria-hidden="true" />
+      ) : (
+        <Image
+          src={institution.visual.src}
+          alt={institution.visual.alt[language]}
+          fill
+          loading="lazy"
+          sizes="(max-width: 760px) 100vw, 33vw"
+          onError={() => setImageFailed(true)}
+        />
+      )}
+      {logo && !logoFailed && (
+        <span className="site-institution-logo">
+          <Image
+            src={logo}
+            alt={logoAlt}
+            width={128}
+            height={72}
+            loading="lazy"
+            onError={() => setLogoFailed(true)}
+          />
+        </span>
+      )}
+      <span className="site-institution-overlay" />
+      <span className="site-institution-name">{institution.label}</span>
+      <span className="site-institution-description">{description}</span>
+      <span className="site-institution-link">{language === "fr" ? "En savoir plus" : "Learn more"}<ArrowRight size={15} /></span>
+    </a>
+  );
 }
 
 function AdmissionForm({
@@ -455,7 +520,7 @@ export function PublicSite() {
     }
   }
 
-  const transition = reduceMotion ? { duration: 0 } : { duration: 0.45, ease: "easeOut" as const };
+  const transition = reduceMotion ? { duration: 0 } : { duration: 0.35, ease: "easeOut" as const };
   const visiblePrograms = publicPrograms.length
     ? publicPrograms.slice(0, 6).map((program) => ({
         institution: program.institution,
@@ -473,7 +538,7 @@ export function PublicSite() {
       <header className="site-header">
         <Link className="site-brand" href="/" aria-label={text.institutionGroup}>
           <span className="site-brand-logo">
-            <Image src="/images/brand/naulogo.webp" alt="" width={148} height={80} priority />
+            <Image src={siteImages.brandLogo} alt="" width={148} height={80} priority />
           </span>
           <span className="site-brand-text"><strong>NAU</strong><small>SFAX · TUNISIA</small></span>
         </Link>
@@ -531,7 +596,7 @@ export function PublicSite() {
         <section className="site-hero" aria-labelledby="hero-title">
           <Image
             className="site-hero-image"
-            src="/students-studying.jpg"
+            src={siteImages.hero}
             alt=""
             fill
             priority
@@ -545,10 +610,10 @@ export function PublicSite() {
               muted
               playsInline
               preload="none"
-              poster="/students-studying.jpg"
+              poster={siteImages.hero}
               aria-hidden="true"
             >
-              <source src="/images/brand/nau-campus.mp4" type="video/mp4" />
+              <source src={siteImages.heroVideo} type="video/mp4" />
             </video>
           )}
           <div className="site-hero-shade" />
@@ -563,8 +628,12 @@ export function PublicSite() {
               {text.heroDescription}
             </motion.p>
             <div className="site-hero-actions">
-              <a className="site-button site-button-gold" href="#formations">{text.explorePrograms}<ArrowRight size={17} /></a>
-              <a className="site-button site-button-glass" href="#groupe">{text.discoverGroup}</a>
+              <button className="site-button site-button-gold" type="button" onClick={() => setAdmissionOpen(true)}>
+                {language === "fr" ? "Pré-inscription" : "Pre-register"}<ArrowRight size={17} />
+              </button>
+              <Link className="site-button site-button-glass" href="/workspace?mode=guest">
+                {language === "fr" ? "Parler à SmartCampus AI" : "Talk to SmartCampus AI"}
+              </Link>
             </div>
             <div className="site-hero-slogans">
               <span>{text.sloganIit}</span><i aria-hidden="true" />
@@ -573,6 +642,86 @@ export function PublicSite() {
           </div>
           <a className="site-scroll-cue" href="#formations"><ArrowDown size={16} />{text.scroll}</a>
           <span className="site-hero-index" aria-hidden="true">01 / NAU</span>
+        </section>
+
+        <section className="site-section site-school-choice" id="choisir" aria-labelledby="school-choice-title">
+          <div className="site-section-heading">
+            <div>
+              <p className="site-eyebrow"><span />{language === "fr" ? "Deux écoles, plusieurs chemins" : "Two schools, many paths"}</p>
+              <h2 id="school-choice-title">{language === "fr" ? "Quelle école est faite pour moi ?" : "Which school is for me?"}</h2>
+            </div>
+            <p>{language === "fr" ? "Comparez les domaines et les parcours, puis échangez avec SmartCampus AI pour préciser vos questions." : "Compare areas and study paths, then talk with SmartCampus AI to clarify your questions."}</p>
+          </div>
+          <div className="site-school-grid">
+            {([
+              {
+                code: "IIT",
+                title: language === "fr" ? "Technologie, ingénierie & architecture" : "Technology, engineering & architecture",
+                areas: language === "fr" ? "Ingénierie · architecture · informatique" : "Engineering · architecture · computer science",
+                programs: language === "fr"
+                  ? ["Génie logiciel", "Réseaux & cybersécurité", "Architecture"]
+                  : ["Software engineering", "Networks & cybersecurity", "Architecture"],
+                languages: language === "fr" ? "Français · anglais" : "French · English",
+                levels: language === "fr" ? "Licences · mastères" : "Bachelor’s · master’s",
+                best: language === "fr" ? "vous aimez résoudre des problèmes et concevoir des choses." : "you like solving problems and designing things.",
+                link: "https://iit.tn",
+              },
+              {
+                code: "ISB",
+                title: language === "fr" ? "Business, finance & droit" : "Business, finance & law",
+                areas: language === "fr" ? "Business · finance · marketing · droit · MBA" : "Business · finance · marketing · law · MBA",
+                programs: language === "fr"
+                  ? ["Licence en Business Administration (LBA)", "Licence en Business Intelligence", "Master in Business Administration (MBA)"]
+                  : ["Licence in Business Administration (LBA)", "Business Intelligence", "Master of Business Administration (MBA)"],
+                languages: language === "fr" ? "Français · anglais" : "French · English",
+                levels: language === "fr" ? "Licences · mastères · MBA" : "Bachelor’s · master’s · MBA",
+                best: language === "fr" ? "vous aimez comprendre les organisations et prendre des décisions." : "you like understanding organisations and making decisions.",
+                link: "https://isb.tn",
+              },
+            ]).map((school, index) => (
+              <motion.article
+                className={`site-school-card site-school-card-${school.code.toLowerCase()}`}
+                key={school.code}
+                initial={reduceMotion ? false : { opacity: 0, y: 18 }}
+                whileInView={{ opacity: 1, y: 0 }}
+                viewport={{ once: true, margin: "-40px" }}
+                transition={{ ...transition, delay: reduceMotion ? 0 : index * 0.08 }}
+              >
+                <div className="site-school-card-heading"><span>{school.code}</span><h3>{school.title}</h3></div>
+                <p className="site-school-areas">{school.areas}</p>
+                <strong>{language === "fr" ? "Parcours à explorer" : "Programmes to explore"}</strong>
+                <ul>{school.programs.map((program) => <li key={program}>{program}</li>)}</ul>
+                <dl>
+                  <div><dt>{language === "fr" ? "Langues" : "Languages"}</dt><dd>{school.languages}</dd></div>
+                  <div><dt>{language === "fr" ? "Diplômes" : "Degree levels"}</dt><dd>{school.levels}</dd></div>
+                </dl>
+                <p className="site-school-best"><b>{language === "fr" ? "Idéal si vous aimez" : "Best if you like"}:</b> {school.best}</p>
+                <div className="site-school-actions">
+                  <a className="site-button site-button-blue" href={school.link} target="_blank" rel="noreferrer">{language === "fr" ? "Voir les formations" : "See programmes"}<ArrowRight size={16} /></a>
+                  <Link className="site-button site-button-outline" href="/workspace?mode=guest">{language === "fr" ? "Demander à l’IA" : "Ask the AI"}</Link>
+                </div>
+              </motion.article>
+            ))}
+          </div>
+        </section>
+
+        <section className="site-section site-comparison" aria-labelledby="comparison-title">
+          <div className="site-section-heading">
+            <div>
+              <p className="site-eyebrow"><span />{language === "fr" ? "Comparer en un coup d’œil" : "At a glance"}</p>
+              <h2 id="comparison-title">{language === "fr" ? "IIT ou ISB ?" : "IIT or ISB?"}</h2>
+            </div>
+          </div>
+          <div className="site-comparison-scroll" role="region" aria-label={language === "fr" ? "Comparaison IIT et ISB" : "IIT and ISB comparison"} tabIndex={0}>
+            <table className="site-comparison-table">
+              <thead><tr><th scope="col">{language === "fr" ? "Votre intérêt" : "Your interest"}</th><th scope="col">IIT</th><th scope="col">ISB</th></tr></thead>
+              <tbody>
+                <tr><th scope="row">{language === "fr" ? "Domaines" : "Study areas"}</th><td>{language === "fr" ? "Ingénierie, architecture, informatique" : "Engineering, architecture, computer science"}</td><td>{language === "fr" ? "Business, finance, marketing, droit" : "Business, finance, marketing, law"}</td></tr>
+                <tr><th scope="row">{language === "fr" ? "Parcours" : "Degree paths"}</th><td>{language === "fr" ? "Licences et mastères" : "Bachelor’s and master’s"}</td><td>{language === "fr" ? "Licences, mastères et MBA" : "Bachelor’s, master’s and MBA"}</td></tr>
+                <tr><th scope="row">{language === "fr" ? "À explorer" : "Explore"}</th><td>{language === "fr" ? "Génie logiciel, réseaux, architecture" : "Software engineering, networks, architecture"}</td><td>{language === "fr" ? "Business Intelligence, administration, finance" : "Business Intelligence, administration, finance"}</td></tr>
+              </tbody>
+            </table>
+          </div>
         </section>
 
         <section className="site-section site-programs" id="formations" aria-labelledby="program-title">
@@ -608,16 +757,16 @@ export function PublicSite() {
 
         <section className="site-world-section" aria-labelledby="world-title">
           <div className="site-world-image">
-            <Image src="/images/brand/isb-campus.webp" alt={language === "fr" ? "Étudiants de l’ISB réunis sur scène" : "ISB students gathered on stage"} fill sizes="(max-width: 760px) 100vw, 48vw" />
+            <Image src={siteImages.groupFeature} alt={language === "fr" ? "Étudiants de l’ISB réunis sur scène" : "ISB students gathered on stage"} fill sizes="(max-width: 760px) 100vw, 48vw" />
           </div>
           <div className="site-world-copy">
             <p className="site-eyebrow site-eyebrow-light"><span />{text.globalEyebrow}</p>
             <h2 id="world-title">{text.globalTitle}</h2>
             <p>{text.globalDescription}</p>
             <div className="site-stats">
-              <div><strong>02</strong><span>{text.statInstitutions}</span></div>
-              <div><strong>18</strong><span>{text.statPrograms}</span></div>
-              <div><strong>02</strong><span>{text.statAddresses}</span></div>
+              <div><AnimatedCounter value={2} reduceMotion={reduceMotion} /><span>{text.statInstitutions}</span></div>
+              <div><AnimatedCounter value={18} reduceMotion={reduceMotion} /><span>{text.statPrograms}</span></div>
+              <div><AnimatedCounter value={2} reduceMotion={reduceMotion} /><span>{text.statAddresses}</span></div>
             </div>
           </div>
         </section>
@@ -632,15 +781,44 @@ export function PublicSite() {
           </div>
           <div className="site-institution-grid">
             {institutions.map((institution) => (
-              <a className={`site-institution-card ${institution.image ? "has-image" : ""}`} href={institution.href} target="_blank" rel="noreferrer" key={institution.key}>
-                {institution.image && <Image src={institution.image} alt="" fill sizes="(max-width: 760px) 100vw, 33vw" />}
-                {institution.logo && <span className="site-institution-logo"><Image src={institution.logo} alt={`${institution.label} logo`} width={128} height={72} /></span>}
-                <span className="site-institution-overlay" />
-                <span className="site-institution-name">{institution.label}</span>
-                <span className="site-institution-description">{text[institution.descriptionKey as keyof typeof text]}</span>
-                <span className="site-institution-link">{text.learnMore}<ArrowRight size={15} /></span>
-              </a>
+              <InstitutionCard
+                key={institution.key}
+                institution={institution}
+                description={text[institution.descriptionKey as keyof typeof text]}
+                language={language}
+              />
             ))}
+          </div>
+        </section>
+
+        <section className="site-section site-admission-steps" aria-labelledby="admission-steps-title">
+          <div className="site-section-heading">
+            <div><p className="site-eyebrow"><span />{language === "fr" ? "Votre parcours" : "Your next steps"}</p><h2 id="admission-steps-title">{language === "fr" ? "L’admission en quatre étapes." : "Admission in four steps."}</h2></div>
+            <p>{language === "fr" ? "Les équipes des écoles confirment les conditions et les décisions officielles." : "School teams confirm official requirements and decisions."}</p>
+          </div>
+          <div className="site-admission-grid">
+            {([
+              [language === "fr" ? "Choisir" : "Explore", language === "fr" ? "Identifiez les domaines qui vous intéressent." : "Find the subjects and fields that interest you."],
+              [language === "fr" ? "Échanger" : "Talk", language === "fr" ? "Posez vos premières questions à SmartCampus AI." : "Ask SmartCampus AI your first questions."],
+              [language === "fr" ? "Candidater" : "Apply", language === "fr" ? "Pré-inscrivez-vous auprès de l’école concernée." : "Pre-register with the school you have chosen."],
+              [language === "fr" ? "Confirmer" : "Confirm", language === "fr" ? "Validez votre dossier avec l’équipe des admissions." : "Confirm your application with the admissions team."],
+            ] as const).map(([title, detail], index) => (
+              <motion.article key={title} initial={reduceMotion ? false : { opacity: 0, y: 12 }} whileInView={{ opacity: 1, y: 0 }} viewport={{ once: true }} transition={{ duration: reduceMotion ? 0 : 0.24, ease: "easeOut", delay: reduceMotion ? 0 : index * 0.05 }}>
+                <span>0{index + 1}</span><h3>{title}</h3><p>{detail}</p>
+              </motion.article>
+            ))}
+          </div>
+        </section>
+
+        <section className="site-section site-life" aria-labelledby="student-life-title">
+          <div className="site-section-heading">
+            <div><p className="site-eyebrow"><span />{language === "fr" ? "Au-delà des cours" : "Beyond the classroom"}</p><h2 id="student-life-title">{language === "fr" ? "La vie étudiante, en images." : "Student life, in focus."}</h2></div>
+            <p>{language === "fr" ? "Découvrez les espaces et les moments partagés au sein des campus du groupe." : "Discover the spaces and shared moments across the group’s campuses."}</p>
+          </div>
+          <div className="site-life-gallery">
+            <figure><Image src={siteImages.studentLife.engineering} alt={language === "fr" ? "Étudiants en ingénierie à l’IIT" : "IIT engineering students"} width={720} height={450} loading="lazy" /><figcaption>IIT · {language === "fr" ? "Ingénierie" : "Engineering"}</figcaption></figure>
+            <figure><Image src={siteImages.studentLife.campus} alt={language === "fr" ? "Événement étudiant de l’ISB" : "ISB student event"} width={720} height={450} loading="lazy" /><figcaption>ISB · {language === "fr" ? "Vie de campus" : "Campus life"}</figcaption></figure>
+            <figure><Image src={siteImages.studentLife.architecture} alt={language === "fr" ? "Projet d’architecture étudiant" : "Student architecture project"} width={720} height={450} loading="lazy" /><figcaption>IIT · {language === "fr" ? "Architecture" : "Architecture"}</figcaption></figure>
           </div>
         </section>
 
@@ -690,15 +868,48 @@ export function PublicSite() {
             <p>{text.partnersIntro}</p>
           </div>
           {partnersState === "loading" && <p className="site-content-state" role="status">{text.loading}</p>}
-          {partnersState === "error" && <p className="site-inline-error" role="alert">{partnersError}</p>}
+          {partnersState === "error" && (
+            <>
+              <p className="site-inline-error" role="alert">{partnersError}</p>
+              <div className="site-partner-list" role="list" aria-label={text.partnersEyebrow}>
+                {["Westcliff University", "Université Laval", "Universidade do Minho", "Rennes School of Business", "MBS", "ESC", "EUM"].map((partner, index) => (
+                  <motion.span className="site-partner-card" role="listitem" initial={reduceMotion ? false : { opacity: 0, x: 10 }} whileInView={{ opacity: 1, x: 0 }} viewport={{ once: true }} transition={{ duration: reduceMotion ? 0 : 0.22, ease: "easeOut", delay: reduceMotion ? 0 : Math.min(index * 0.04, 0.16) }} key={partner}>{partner}</motion.span>
+                ))}
+              </div>
+            </>
+          )}
           {partnersState === "ready" && partnerItems.length === 0 && <p className="site-content-state">{text.newsEmpty}</p>}
           {partnersState === "ready" && partnerItems.length > 0 && (
-            <div className="site-partner-list" aria-label={text.partnersEyebrow}>
-              {partnerItems.map((partner) => partner.url
-                ? <a href={partner.url} target="_blank" rel="noreferrer" key={partner.name}>{partner.name}</a>
-                : <span key={partner.name}>{partner.name}</span>)}
+            <div className="site-partner-list" role="list" aria-label={text.partnersEyebrow}>
+              {partnerItems.map((partner, index) => partner.url
+                ? <motion.a className="site-partner-card" role="listitem" initial={reduceMotion ? false : { opacity: 0, x: 10 }} whileInView={{ opacity: 1, x: 0 }} viewport={{ once: true }} transition={{ duration: reduceMotion ? 0 : 0.22, ease: "easeOut", delay: reduceMotion ? 0 : Math.min(index * 0.04, 0.16) }} href={partner.url} target="_blank" rel="noreferrer" key={partner.name}>{partner.name}</motion.a>
+                : <motion.span className="site-partner-card" role="listitem" initial={reduceMotion ? false : { opacity: 0, x: 10 }} whileInView={{ opacity: 1, x: 0 }} viewport={{ once: true }} transition={{ duration: reduceMotion ? 0 : 0.22, ease: "easeOut", delay: reduceMotion ? 0 : Math.min(index * 0.04, 0.16) }} key={partner.name}>{partner.name}</motion.span>)}
             </div>
           )}
+        </section>
+
+        <section className="site-section site-faq" aria-labelledby="faq-title">
+          <div className="site-section-heading">
+            <div><p className="site-eyebrow"><span />FAQ</p><h2 id="faq-title">{language === "fr" ? "Vos questions, nos réponses." : "Your questions, answered."}</h2></div>
+            <p>{language === "fr" ? "Pour toute information officielle ou à jour, contactez directement l’école concernée." : "For official or current information, contact the relevant school directly."}</p>
+          </div>
+          <div className="site-faq-list">
+            {([
+              [language === "fr" ? "Comment choisir entre IIT et ISB ?" : "How do I choose between IIT and ISB?", language === "fr" ? "L’IIT rassemble des parcours en ingénierie, informatique et architecture. L’ISB se concentre sur le business, la finance, le marketing et le droit. Comparez les matières qui vous intéressent et demandez conseil." : "IIT focuses on engineering, computer science and architecture. ISB focuses on business, finance, marketing and law. Compare subjects that interest you and ask an adviser."],
+              [language === "fr" ? "Puis-je poser une question sans créer de compte ?" : "Can I ask a question without an account?", language === "fr" ? "Oui. Ouvrez SmartCampus AI en mode invité pour explorer les parcours sans créer de compte." : "Yes. Open SmartCampus AI as a guest to explore study paths without creating an account."],
+              [language === "fr" ? "Où confirmer les conditions d’admission ?" : "Where can I confirm admission requirements?", language === "fr" ? "Les équipes des admissions de l’IIT et de l’ISB confirment les exigences et les décisions officielles." : "The IIT and ISB admissions teams confirm current requirements and official decisions."],
+            ] as const).map(([question, answer]) => <details key={question}><summary>{question}<ChevronDown size={18} aria-hidden="true" /></summary><p>{answer}</p></details>)}
+          </div>
+        </section>
+
+        <section className="site-final-cta" aria-labelledby="final-cta-title">
+          <p className="site-eyebrow site-eyebrow-light"><span />SmartCampus AI</p>
+          <h2 id="final-cta-title">{language === "fr" ? "Prêt à trouver votre prochaine étape ?" : "Ready to find your next step?"}</h2>
+          <p>{language === "fr" ? "Commencez par une question ou envoyez une demande de pré-inscription." : "Start with a question or send a pre-registration request."}</p>
+          <div className="site-hero-actions">
+            <button className="site-button site-button-gold" type="button" onClick={() => setAdmissionOpen(true)}>{language === "fr" ? "Pré-inscription" : "Pre-register"}<ArrowRight size={17} /></button>
+            <Link className="site-button site-button-glass" href="/workspace?mode=guest">{language === "fr" ? "Parler à SmartCampus AI" : "Talk to SmartCampus AI"}</Link>
+          </div>
         </section>
 
         <section className="site-newsletter">
@@ -738,7 +949,7 @@ export function PublicSite() {
 
       <footer className="site-footer">
         <Link className="site-footer-brand" href="/" aria-label="NAU home">
-          <Image src="/images/brand/naulogo.webp" alt="North American Private University" width={140} height={76} />
+          <Image src={siteImages.brandLogo} alt="North American Private University" width={140} height={76} />
         </Link>
         <p>{text.footerText}</p>
         <div><Link href="/workspace">{text.footerWorkspace}</Link><span>{text.footerPrivacy}</span></div>
