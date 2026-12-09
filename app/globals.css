@@ -1268,10 +1268,11 @@ body {
 .pipeline-row .rt-Badge { min-width: 34px; justify-content: center; background: #eaf1e8 !important; color: #296046 !important; font-variant-numeric: tabular-nums; }
 
 .staff-layout { grid-template-columns: minmax(0, 1.05fr) minmax(360px, .95fr); gap: 20px; }
-.candidate-table-section { padding: 0; overflow: hidden; }
+.candidate-table-section { padding: 0; overflow-x: auto; }
 .candidate-table-section > .section-title { margin: 0; padding: 23px 24px; border-bottom: 1px solid #e7ebe2; background: linear-gradient(110deg, #fffefa, #f8f8f2); }
 .candidate-table-section > .section-title > .rt-Badge { border-radius: 6px; }
-.candidate-table-section .rt-TableRoot { min-width: 580px; border: 0; border-radius: 0; }
+.candidate-filter-controls { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(220px, .7fr); gap: 14px; padding: 18px 24px; border-bottom: 1px solid var(--line); }
+.candidate-table-section .rt-TableRoot { min-width: 760px; border: 0; border-radius: 0; }
 .candidate-table-section .rt-TableHeader { background: #f5f6ef; }
 .candidate-table-section .rt-TableColumnHeaderCell {
   padding: 13px 16px;

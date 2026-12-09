@@ -2946,6 +2946,8 @@ function StaffWorkspace({
   const [appointmentForm, setAppointmentForm] = useState({ starts_at: "", duration_minutes: "30", mode: "online", location: "", notes: "" });
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState("");
+  const [candidateSearch, setCandidateSearch] = useState("");
+  const [candidateRequestFilter, setCandidateRequestFilter] = useState("all");
 
   async function selectCandidate(candidate: CandidateRecord) {
     setSelectedCandidate(candidate);
@@ -3020,6 +3022,19 @@ function StaffWorkspace({
   if (view === "knowledge") return user.role === "admin" ? <KnowledgeManager /> : <div className="journey-section"><Heading size="5">Knowledge sources</Heading><Text color="gray">Source documents are managed by the platform administrator.</Text></div>;
   if (view === "candidates") {
     const canReviewEquivalence = user.role === "admin" || user.role === "academic_iit" || user.role === "academic_isb";
+    const searchTerm = candidateSearch.trim().toLocaleLowerCase();
+    const visibleCandidates = candidates.filter((candidate) => {
+      const requestMatches = candidateRequestFilter === "all"
+        || (candidateRequestFilter === "no_request" && candidate.preregistrations.length === 0)
+        || candidate.preregistrations.some((registration) => registration.status === candidateRequestFilter);
+      const searchableText = [
+        candidate.user.name,
+        candidate.user.email,
+        candidate.profile?.interests?.join(" "),
+        candidate.preregistrations.map((registration) => `${registration.program.title} ${registration.status}`).join(" "),
+      ].filter(Boolean).join(" ").toLocaleLowerCase();
+      return requestMatches && searchableText.includes(searchTerm);
+    });
     return (
       <div className="staff-layout">
         {canReviewEquivalence && (
@@ -3036,18 +3051,48 @@ function StaffWorkspace({
         )}
         {(user.role === "interviewer" || user.role === "admin") && <AppointmentSlotManager />}
         <section className="journey-section candidate-table-section">
-          <div className="section-title"><div><Heading size="5">Candidate applications</Heading><Text size="2" color="gray">Review profiles, source conversations, questionnaires, and requests.</Text></div><Badge color="gray" variant="soft">{candidates.length} candidates</Badge></div>
-          {candidates.length ? (
+          <div className="section-title"><div><Heading size="5">Candidate applications</Heading><Text size="2" color="gray">Review profiles, source conversations, questionnaires, requests, and scheduled interviews.</Text></div><Badge color="gray" variant="soft">{visibleCandidates.length} of {candidates.length} candidates</Badge></div>
+          {candidates.length > 0 && (
+            <div className="candidate-filter-controls">
+              <Field label="Find a candidate" id="candidate-search">
+                <TextField.Root id="candidate-search" type="search" value={candidateSearch} onChange={(event) => setCandidateSearch(event.target.value)} placeholder="Name, email, or programme" />
+              </Field>
+              <Field label="Request status" id="candidate-request-filter">
+                <Select.Root value={candidateRequestFilter} onValueChange={setCandidateRequestFilter}>
+                  <Select.Trigger id="candidate-request-filter" />
+                  <Select.Content>
+                    <Select.Item value="all">All requests</Select.Item>
+                    <Select.Item value="no_request">No request</Select.Item>
+                    <Select.Item value="pending_review">Awaiting review</Select.Item>
+                    <Select.Item value="needs_information">More information requested</Select.Item>
+                    <Select.Item value="approved">Academic review complete</Select.Item>
+                    <Select.Item value="rejected">Closed requests</Select.Item>
+                  </Select.Content>
+                </Select.Root>
+              </Field>
+            </div>
+          )}
+          {visibleCandidates.length ? (
             <Table.Root variant="surface">
-              <Table.Header><Table.Row><Table.ColumnHeaderCell>Candidate</Table.ColumnHeaderCell><Table.ColumnHeaderCell>Interests</Table.ColumnHeaderCell><Table.ColumnHeaderCell>Request</Table.ColumnHeaderCell></Table.Row></Table.Header>
-              <Table.Body>{candidates.map((candidate) => (
+              <Table.Header><Table.Row><Table.ColumnHeaderCell>Candidate</Table.ColumnHeaderCell><Table.ColumnHeaderCell>Interests</Table.ColumnHeaderCell><Table.ColumnHeaderCell>Request</Table.ColumnHeaderCell><Table.ColumnHeaderCell>Upcoming interview</Table.ColumnHeaderCell></Table.Row></Table.Header>
+              <Table.Body>{visibleCandidates.map((candidate) => {
+                const upcomingAppointment = appointments
+                  .filter((appointment) => appointment.user_id === candidate.user.id
+                    && (appointment.status === "proposed" || appointment.status === "confirmed")
+                    && Date.parse(appointment.starts_at) >= Date.now())
+                  .sort((left, right) => left.starts_at.localeCompare(right.starts_at))[0];
+                return (
                 <Table.Row key={candidate.user.id} className={selectedCandidate?.user.id === candidate.user.id ? "selected-row" : ""}>
                   <Table.Cell><button className="table-link" onClick={() => void selectCandidate(candidate)}>{candidate.user.name}<span>{candidate.user.email}</span></button></Table.Cell>
                   <Table.Cell>{candidate.profile?.interests?.join(", ") || "Not shared"}</Table.Cell>
-                  <Table.Cell>{candidate.preregistrations.length ? <StatusBadge value={candidate.preregistrations[0].status} /> : "No request"}</Table.Cell>
+                  <Table.Cell>{candidate.preregistrations.length ? candidate.preregistrations.map((registration) => <div key={registration.id}><Text as="span" size="1">{registration.program.title}</Text><StatusBadge value={registration.status} sample={registration.program.is_sample} /></div>) : "No request"}</Table.Cell>
+                  <Table.Cell>{upcomingAppointment ? <><Text as="span" size="1">{dateLabel(upcomingAppointment.starts_at)}</Text><StatusBadge value={upcomingAppointment.status} /></> : "None scheduled"}</Table.Cell>
                 </Table.Row>
-              ))}</Table.Body>
+                );
+              })}</Table.Body>
             </Table.Root>
+          ) : candidates.length ? (
+            <div className="empty-state"><Text weight="bold">No matching candidates</Text><Text size="2" color="gray">Try another name, email, programme, or request status.</Text><Button variant="soft" onClick={() => { setCandidateSearch(""); setCandidateRequestFilter("all"); }}>Clear filters</Button></div>
           ) : <div className="empty-state"><Text weight="bold">No applications to review</Text><Text size="2" color="gray">Candidate records will appear here after they create an account or submit a request.</Text></div>}
         </section>
         {selectedCandidate && (
