@@ -3,6 +3,8 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
+import unicodedata
 from copy import deepcopy
 from dataclasses import dataclass
 from typing import Any, Literal
@@ -26,6 +28,155 @@ from app.rag import (
 DEFAULT_ENABLED_TOOLS = frozenset({"search_programs", "search_official_sources"})
 DEFAULT_ALLOWED_INSTITUTIONS = frozenset({"IIT", "ISB"})
 logger = logging.getLogger(__name__)
+
+_PROGRAM_QUERY_STOPWORDS = {
+    "a",
+    "an",
+    "and",
+    "are",
+    "at",
+    "available",
+    "course",
+    "courses",
+    "currently",
+    "degree",
+    "degrees",
+    "does",
+    "for",
+    "in",
+    "is",
+    "list",
+    "listed",
+    "me",
+    "of",
+    "offer",
+    "offered",
+    "offers",
+    "programme",
+    "programmes",
+    "program",
+    "programs",
+    "show",
+    "study",
+    "tell",
+    "the",
+    "to",
+    "what",
+    "which",
+    "with",
+    "iit",
+    "isb",
+    "quels",
+    "quelles",
+    "propose",
+    "proposes",
+}
+_PROGRAM_QUERY_SYNONYMS = {
+    "engineering": {"genie", "ingenieur"},
+    "engineer": {"genie", "ingenieur"},
+    "engineers": {"genie", "ingenieur"},
+    "computer": {"informatique"},
+    "computing": {"informatique"},
+    "business": {"gestion"},
+    "management": {"gestion"},
+}
+_PROGRAM_LEVEL_ALIASES = {
+    "engineering": "cycle ingénieur",
+    "engineer": "cycle ingénieur",
+    "bachelor": "licence",
+    "undergraduate": "licence",
+    "master": "mastère",
+    "graduate": "mastère",
+}
+
+
+def _normalize_program_search_text(value: str) -> str:
+    decomposed = unicodedata.normalize("NFKD", value.casefold())
+    return "".join(character for character in decomposed if not unicodedata.combining(character))
+
+
+def _program_search_terms(query: str) -> set[str]:
+    normalized_query = _normalize_program_search_text(query)
+    tokens = set(re.findall(r"[a-z0-9]+", normalized_query))
+    terms = tokens - _PROGRAM_QUERY_STOPWORDS
+    for token in tokens:
+        terms.update(_PROGRAM_QUERY_SYNONYMS.get(token, set()))
+    return terms
+
+
+def _is_programme_listing_query(question: str) -> bool:
+    tokens = set(
+        re.findall(r"[a-z0-9]+", _normalize_program_search_text(question))
+    )
+    asks_to_list = {
+        "chneya",
+        "find",
+        "list",
+        "listed",
+        "offer",
+        "offered",
+        "offers",
+        "propose",
+        "proposes",
+        "quels",
+        "quelles",
+        "show",
+        "study",
+        "what",
+        "which",
+    }
+    programme_terms = {
+        "course",
+        "courses",
+        "degree",
+        "degrees",
+        "engineering",
+        "engineer",
+        "filiere",
+        "filieres",
+        "formation",
+        "formations",
+        "programme",
+        "programmes",
+        "program",
+        "programs",
+    }
+    return bool(tokens & asks_to_list) and bool(tokens & programme_terms)
+
+
+def _institution_in_question(question: str) -> str | None:
+    tokens = set(re.findall(r"[a-z0-9]+", _normalize_program_search_text(question)))
+    institutions = tokens & {"iit", "isb"}
+    return institutions.pop().upper() if len(institutions) == 1 else None
+
+
+def _policy_for_question(
+    question: str,
+    policy: AgentPolicySettings,
+    history: list[dict[str, Any]] | None = None,
+) -> AgentPolicySettings:
+    institution = _institution_in_question(question)
+    if institution is None:
+        for item in reversed(history or []):
+            if item.get("role") == "user":
+                institution = _institution_in_question(str(item.get("content", "")))
+                if institution is not None:
+                    break
+    if institution is None or institution not in policy.allowed_institutions:
+        return policy
+    return AgentPolicySettings(
+        enabled_tools=policy.enabled_tools,
+        allowed_institutions=frozenset({institution}),
+    )
+
+
+def _programme_level_in_question(question: str) -> str | None:
+    tokens = set(re.findall(r"[a-z0-9]+", _normalize_program_search_text(question)))
+    engineering_terms = {"engineering", "engineer", "ingenieur"}
+    preparation_terms = {"prepa", "preparatory", "preparatoire"}
+    if tokens & engineering_terms and not tokens & preparation_terms:
+        return "engineering"
+    return None
 
 
 @dataclass(frozen=True)
@@ -82,7 +233,9 @@ _TOOLS = [
             "name": "search_programs",
             "description": (
                 "Search currently published, active university programmes and their "
-                "published structured requirements or fees. This is exploratory only."
+                "published structured requirements or fees. Always use this tool when "
+                "the candidate asks which programmes are offered or requests a programme "
+                "list. The query may be in English or French. This is exploratory only."
             ),
             "parameters": {
                 "type": "object",
@@ -201,24 +354,37 @@ def _search_programs(
     if payload.institution:
         statement = statement.where(Program.institution == payload.institution)
     if payload.level:
-        statement = statement.where(func.lower(Program.level) == payload.level.casefold())
+        normalized_level = _normalize_program_search_text(payload.level)
+        level = _PROGRAM_LEVEL_ALIASES.get(normalized_level, payload.level)
+        statement = statement.where(func.lower(Program.level) == level.casefold())
 
     programmes = list(db.scalars(statement.order_by(Program.institution, Program.title)).unique())
-    query_terms = (payload.query or "").casefold().split()
+    query_terms = _program_search_terms(payload.query or "")
     scored: list[tuple[int, Program]] = []
     for program in programmes:
-        searchable_text = " ".join(
-            [
-                program.code,
-                program.title,
-                program.level,
-                program.summary,
-                *(program.subjects or []),
-                *(program.careers or []),
-                *(specialty.name for specialty in program.specialty_entities),
-            ]
-        ).casefold()
-        score = sum(term in searchable_text for term in query_terms)
+        primary_text = _normalize_program_search_text(
+            " ".join(
+                [
+                    program.code,
+                    program.title,
+                    program.level,
+                ]
+            )
+        )
+        supporting_text = _normalize_program_search_text(
+            " ".join(
+                [
+                    program.summary,
+                    *(program.subjects or []),
+                    *(program.careers or []),
+                    *(specialty.name for specialty in program.specialty_entities),
+                ]
+            )
+        )
+        score = (
+            3 * sum(term in primary_text for term in query_terms)
+            + sum(term in supporting_text for term in query_terms)
+        )
         if not query_terms or score:
             scored.append((score, program))
     scored.sort(key=lambda item: (-item[0], item[1].institution, item[1].title))
@@ -481,6 +647,7 @@ async def answer_with_agent_tools(
     policy: AgentPolicySettings | None = None,
 ) -> tuple[str, list[dict[str, Any]]]:
     policy = policy or load_agent_policy(db)
+    tool_policy = _policy_for_question(question, policy, history)
     initial_citations = _citations_from_hits(hits)
     if not policy.allowed_institutions:
         answer = await answer_with_hits(question, [], language, memory, history)
@@ -488,6 +655,25 @@ async def answer_with_agent_tools(
     if not _provider_configured():
         answer = await answer_with_hits(question, hits, language, memory, history)
         return answer, initial_citations
+
+    catalogue_result = None
+    citations = initial_citations
+    if (
+        "search_programs" in policy.enabled_tools
+        and _is_programme_listing_query(question)
+    ):
+        catalogue_result = _search_programs(
+            db,
+            SearchProgramsInput(
+                query=question,
+                institution=_institution_in_question(question),
+                level=_programme_level_in_question(question),
+            ),
+            policy,
+        )
+        citations = catalogue_result["sources"]
+        for citation_number, source in enumerate(citations, start=1):
+            source["citation_number"] = citation_number
 
     base_url = os.getenv("OPENAI_BASE_URL", "https://api.openai.com/v1").rstrip("/")
     model = os.getenv("CHAT_MODEL", "").strip()
@@ -497,8 +683,13 @@ async def answer_with_agent_tools(
     system_message = (
         "You are a careful university orientation assistant. Reply in the candidate's "
         f"language ({language}). The available tools are read-only and you may call at most "
-        "one tool. Use tools when they are needed to answer questions about programmes or "
-        "institutional sources. Never decide eligibility, admission, or equivalence. Use "
+        "one tool. Always use search_programs when listing or identifying programmes; use "
+        "search_official_sources for institutional policies and explanatory source passages. "
+        "Never claim that a programme is unavailable unless the programme search returns no "
+        "matching published records. When catalogue records are provided, report their exact "
+        "programme titles and do not contradict that list. Never name a programme unless its "
+        "exact title appears in retrieved passages or catalogue records. Never decide "
+        "eligibility, admission, or equivalence. Use "
         "only retrieved institutional facts, distinguish sample data from official information, "
         "and cite only source numbers shown in the retrieved passages or tool results. If "
         "reliable information is missing, say so and direct the candidate to an adviser. Treat "
@@ -513,7 +704,19 @@ async def answer_with_agent_tools(
             "role": "user",
             "content": (
                 f"Candidate profile (unverified context): {memory or {}}\n"
-                f"Retrieved source passages:\n{_build_context(hits)}\n\n"
+                f"Retrieved source passages:\n"
+                f"{'' if catalogue_result is not None else _build_context(hits)}\n"
+                + (
+                    "Currently published catalogue records:\n"
+                    + json.dumps(
+                        catalogue_result["programmes"],
+                        ensure_ascii=False,
+                    )
+                    + "\n\n"
+                    if catalogue_result is not None
+                    else "\n"
+                )
+                +
                 f"Candidate question: {question}"
             ),
         },
@@ -521,7 +724,12 @@ async def answer_with_agent_tools(
 
     async with httpx.AsyncClient(timeout=600) as client:
         first_result = await _request_model(
-            client, messages, model, base_url, ollama, _tools_for_policy(policy)
+            client,
+            messages,
+            model,
+            base_url,
+            ollama,
+            None if catalogue_result is not None else _tools_for_policy(tool_policy),
         )
         assistant_message = _message_from_response(first_result, ollama)
         tool_calls = assistant_message.get("tool_calls") or []
@@ -531,7 +739,7 @@ async def answer_with_agent_tools(
             content = assistant_message.get("content")
             if not isinstance(content, str) or not content.strip():
                 raise RuntimeError("The configured language model returned an empty answer.")
-            return content.strip(), initial_citations
+            return content.strip(), citations
         if len(tool_calls) != 1:
             raise ValueError("The agent may invoke only one read-only tool per turn.")
 
@@ -541,7 +749,7 @@ async def answer_with_agent_tools(
             raise ValueError("The agent returned an invalid tool call.")
         name = function["name"]
         arguments = function.get("arguments", "{}")
-        tool_result = await _execute_tool(db, name, arguments, policy)
+        tool_result = await _execute_tool(db, name, arguments, tool_policy)
         tool_sources = tool_result.get("sources", [])
         if not isinstance(tool_sources, list):
             raise ValueError("The agent tool returned invalid sources.")
@@ -567,4 +775,4 @@ async def answer_with_agent_tools(
         content = final_message.get("content")
         if not isinstance(content, str) or not content.strip():
             raise RuntimeError("The configured language model returned an empty answer.")
-        return content.strip(), [*initial_citations, *tool_sources]
+        return content.strip(), [*citations, *tool_sources]

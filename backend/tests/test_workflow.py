@@ -33,6 +33,7 @@ os.environ.pop("OPENAI_API_KEY", None)
 from app.agent import (
     AgentPolicySettings,
     _execute_tool,
+    _policy_for_question,
     _request_model,
     _tools_for_policy,
     answer_with_agent_tools,
@@ -40,7 +41,7 @@ from app.agent import (
 )
 from app.database import SessionLocal
 from app.document_jobs import process_document_job
-from app.main import app
+from app.main import app, detect_language, retrieval_query
 from app.evaluation import compare_configured_models
 from app.models import (
     EMBEDDING_DIMENSIONS,
@@ -503,6 +504,144 @@ class WorkflowTests(unittest.TestCase):
             [201, 409],
             [response.text for response in responses],
         )
+
+    def test_agent_program_search_matches_english_engineering_queries(self):
+        policy = AgentPolicySettings(
+            enabled_tools=frozenset({"search_programs"}),
+            allowed_institutions=frozenset({"IIT"}),
+        )
+        with SessionLocal() as db:
+            result = asyncio.run(
+                _execute_tool(
+                    db,
+                    "search_programs",
+                    {
+                        "query": "Which engineering programmes are listed?",
+                        "institution": "IIT",
+                        "level": "engineering",
+                    },
+                    policy,
+                )
+            )
+
+        titles = {program["title"] for program in result["programmes"]}
+        self.assertIn("Génie Informatique (cycle ingénieur)", titles)
+        self.assertTrue(result["programmes"])
+        self.assertTrue(
+            all(program["institution"] == "IIT" for program in result["programmes"])
+        )
+        self.assertTrue(
+            all(
+                program["level"] == "Cycle ingénieur"
+                for program in result["programmes"]
+            )
+        )
+
+    def test_agent_tools_scope_to_a_single_named_institution(self):
+        policy = AgentPolicySettings(
+            enabled_tools=frozenset({"search_official_sources", "search_programs"}),
+            allowed_institutions=frozenset({"IIT", "ISB"}),
+        )
+
+        scoped = _policy_for_question(
+            "Is there a published application deadline at IIT?",
+            policy,
+        )
+        tools = _tools_for_policy(scoped)
+
+        self.assertEqual(scoped.allowed_institutions, frozenset({"IIT"}))
+        self.assertEqual(
+            tools[0]["function"]["parameters"]["properties"]["institution"]["enum"],
+            ["IIT"],
+        )
+        self.assertEqual(
+            _policy_for_question("Compare IIT and ISB admissions.", policy),
+            policy,
+        )
+        self.assertEqual(
+            _policy_for_question(
+                "What is the deadline?",
+                policy,
+                [{"role": "user", "content": "Which programmes are offered at IIT?"}],
+            ).allowed_institutions,
+            frozenset({"IIT"}),
+        )
+
+    def test_follow_up_retrieval_carries_forward_named_institution(self):
+        history = [
+            {
+                "role": "user",
+                "content": "Which engineering programmes are listed at IIT?",
+            }
+        ]
+
+        query = retrieval_query(
+            "Is there a published application deadline for the computer engineering programme?",
+            "",
+            history,
+        )
+
+        self.assertIn("IIT", query)
+        self.assertIn(history[0]["content"], query)
+        self.assertEqual(
+            retrieval_query("How do I reset my password?", "", history),
+            "How do I reset my password?",
+        )
+
+    def test_detect_language_identifies_french_admissions_question(self):
+        self.assertEqual(
+            detect_language(
+                "Quels documents dois-je préparer pour une candidature à l'IIT ?",
+                "en",
+            ),
+            "fr",
+        )
+
+    def test_agent_program_listing_uses_published_catalogue_before_generation(self):
+        policy = AgentPolicySettings(
+            enabled_tools=frozenset({"search_programs"}),
+            allowed_institutions=frozenset({"IIT"}),
+        )
+        response = {
+            "choices": [
+                {"message": {"role": "assistant", "content": "IIT offers engineering programmes."}}
+            ]
+        }
+        with (
+            patch("app.agent._provider_configured", return_value=True),
+            patch.dict(
+                os.environ,
+                {
+                    "CHAT_MODEL": "test-program-list-model",
+                    "OPENAI_BASE_URL": "https://provider.example.test/v1",
+                    "OPENAI_API_KEY": "test-key",
+                },
+            ),
+            patch(
+                "app.agent._request_model",
+                new_callable=AsyncMock,
+                return_value=response,
+            ) as request_model,
+            SessionLocal() as db,
+        ):
+            answer, citations = asyncio.run(
+                answer_with_agent_tools(
+                    db,
+                    "Which engineering programmes are listed at IIT?",
+                    [],
+                    "en",
+                    policy=policy,
+                )
+            )
+
+        self.assertEqual(answer, "IIT offers engineering programmes.")
+        self.assertTrue(
+            any("Génie Informatique" in citation["title"] for citation in citations)
+        )
+        self.assertIsNone(request_model.await_args.args[5])
+        model_context = request_model.await_args.args[1][-1]["content"]
+        self.assertIn("Currently published catalogue records", model_context)
+        self.assertIn("Génie Informatique (cycle ingénieur)", model_context)
 
     def test_agent_tool_calls_are_allowlisted_and_return_published_program_sources(self):
         suffix = uuid.uuid4().hex[:12]
@@ -1167,6 +1306,120 @@ class WorkflowTests(unittest.TestCase):
                 self.assertEqual(blocked_hits, [])
             finally:
                 db.delete(document)
+                db.commit()
+
+    def test_explicit_institution_query_excludes_other_institution_sources(self):
+        marker = f"institutionfilter{uuid.uuid4().hex}"
+        content = (
+            f"The published application deadline for {marker} is September 1."
+        )
+        iit_document = KnowledgeDocument(
+            title="IIT deadline source",
+            institution="IIT",
+            content=content,
+            is_sample=False,
+            status="published",
+            embedding=local_embedding(content),
+        )
+        isb_document = KnowledgeDocument(
+            title="ISB deadline source",
+            institution="ISB",
+            content=content,
+            is_sample=False,
+            status="published",
+            embedding=local_embedding(content),
+        )
+        with SessionLocal() as db:
+            db.add_all([iit_document, isb_document])
+            db.flush()
+            try:
+                asyncio.run(ensure_document_chunks(db, iit_document))
+                asyncio.run(ensure_document_chunks(db, isb_document))
+                db.commit()
+                hits = asyncio.run(
+                    search_chunk_hits(
+                        db,
+                        f"Which published application deadline is listed for {marker} at IIT?",
+                        institutions={"IIT", "ISB"},
+                    )
+                )
+
+                hit_ids = {hit.document.id for hit in hits}
+                self.assertIn(iit_document.id, hit_ids)
+                self.assertNotIn(isb_document.id, hit_ids)
+            finally:
+                db.delete(iit_document)
+                db.delete(isb_document)
+                db.commit()
+
+    def test_semantic_retrieval_rejects_weak_vector_only_matches(self):
+        query_vector = [1.0] + [0.0] * (EMBEDDING_DIMENSIONS - 1)
+        weak_vector = [0.4, 0.916515138991168] + [0.0] * (
+            EMBEDDING_DIMENSIONS - 2
+        )
+        strong_vector = [0.6, 0.8] + [0.0] * (EMBEDDING_DIMENSIONS - 2)
+        weak_document = KnowledgeDocument(
+            title="Weak semantic match",
+            institution="TEST",
+            content="Informations administratives pour les étudiants.",
+            is_sample=False,
+            status="published",
+            embedding=[0.0] * EMBEDDING_DIMENSIONS,
+        )
+        strong_document = KnowledgeDocument(
+            title="Strong semantic match",
+            institution="TEST",
+            content="Conditions académiques pour les étudiants.",
+            is_sample=False,
+            status="published",
+            embedding=[0.0] * EMBEDDING_DIMENSIONS,
+        )
+        with SessionLocal() as db:
+            db.add_all([weak_document, strong_document])
+            db.flush()
+            db.add_all(
+                [
+                    DocumentChunk(
+                        document_id=weak_document.id,
+                        ordinal=0,
+                        content=weak_document.content,
+                        institution="TEST",
+                        embedding=weak_vector,
+                    ),
+                    DocumentChunk(
+                        document_id=strong_document.id,
+                        ordinal=0,
+                        content=strong_document.content,
+                        institution="TEST",
+                        embedding=strong_vector,
+                    ),
+                ]
+            )
+            db.commit()
+            try:
+                with (
+                    patch("app.rag._provider_configured", return_value=True),
+                    patch(
+                        "app.rag.embed",
+                        new_callable=AsyncMock,
+                        return_value=query_vector,
+                    ),
+                ):
+                    hits = asyncio.run(
+                        search_chunk_hits(
+                            db,
+                            "How can I renew a fishing permit?",
+                            institutions={"TEST"},
+                        )
+                    )
+
+                self.assertEqual(
+                    [hit.document.id for hit in hits],
+                    [strong_document.id],
+                )
+            finally:
+                db.delete(weak_document)
+                db.delete(strong_document)
                 db.commit()
 
     def test_guided_orientation_uses_profile_signals_and_current_published_catalogue(self):

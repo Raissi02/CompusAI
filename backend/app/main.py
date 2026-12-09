@@ -250,13 +250,14 @@ def detect_language(content: str, fallback: str) -> str:
         "what", "which", "how", "does", "do", "is", "are", "the", "can",
         "requirements", "fees", "apply", "admission", "tuition", "please",
         "need", "want", "study", "programs", "programmes", "cost", "offer",
-        "hello", "thanks", "deadline", "documents", "scholarship",
+        "hello", "thanks", "deadline", "scholarship",
     }
     french_markers = {
         "quel", "quelle", "quels", "quelles", "comment", "combien",
         "pourquoi", "est", "sont", "je", "nous", "vous", "frais",
         "inscription", "bourse", "bourses", "formation", "études",
-        "etudes", "coût", "cout", "puis", "existe", "merci",
+        "etudes", "coût", "cout", "puis", "existe", "merci", "dois",
+        "candidature", "préparer", "preparer", "dossier",
     }
     english_score = len(tokens & english_markers)
     french_score = len(tokens & french_markers)
@@ -267,7 +268,25 @@ def detect_language(content: str, fallback: str) -> str:
     return fallback or "fr"
 
 
-def retrieval_query(content: str, memory_text: str) -> str:
+def retrieval_query(
+    content: str,
+    memory_text: str,
+    history: list[dict[str, str]] | None = None,
+) -> str:
+    has_institution = re.search(r"\b(?:IIT|ISB)\b", content, re.IGNORECASE)
+    is_academic_follow_up = re.search(
+        r"\b(admission|application|deadline|fee|fees|program|programme|"
+        r"formation|frais|tarif|inscription|diploma|degree|licence|master)\b",
+        content,
+        re.IGNORECASE,
+    )
+    if not has_institution and is_academic_follow_up:
+        for item in reversed(history or []):
+            previous = item.get("content", "")
+            if item.get("role") == "user" and re.search(
+                r"\b(?:IIT|ISB)\b", previous, re.IGNORECASE
+            ):
+                return f"{content}\n{previous}"
     if len(re.findall(r"\w+", content)) >= 3:
         return content
     return f"{content}\n{memory_text}"
@@ -1292,7 +1311,7 @@ async def send_guest_message(
         policy = load_agent_policy(db)
         hits = await search_chunk_hits(
             db,
-            retrieval_query(payload.content, memory_text),
+            retrieval_query(payload.content, memory_text, history),
             institutions=set(policy.allowed_institutions),
         )
         reply, citations = await answer_with_agent_tools(
@@ -1409,7 +1428,7 @@ async def send_message(
         policy = load_agent_policy(db)
         sources = await search_chunk_hits(
             db,
-            retrieval_query(payload.content, memory_text),
+            retrieval_query(payload.content, memory_text, history),
             institutions=set(policy.allowed_institutions),
         )
         reply, citations = await answer_with_agent_tools(

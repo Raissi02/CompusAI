@@ -20,7 +20,7 @@ from app.models import EMBEDDING_DIMENSIONS, DocumentChunk, KnowledgeDocument, u
 CHUNK_SIZE = int(os.getenv("RAG_CHUNK_SIZE", "800"))
 CHUNK_OVERLAP = int(os.getenv("RAG_CHUNK_OVERLAP", "120"))
 MIN_LEXICAL_COVERAGE = 0.12
-MIN_VECTOR_SIMILARITY = 0.35
+MIN_VECTOR_SIMILARITY = 0.45
 
 
 _WORD_RE = re.compile(r"[\w\u0600-\u06FF]+", re.UNICODE)
@@ -267,6 +267,18 @@ async def search_chunk_hits(
     institutions: set[str] | None = None,
     limit: int = 4,
 ) -> list[ChunkHit]:
+    folded_query = query.casefold()
+    institution_hints = {
+        institution
+        for institution in ("IIT", "ISB")
+        if re.search(rf"\b{institution.lower()}\b", folded_query)
+    }
+    if len(institution_hints) == 1:
+        institutions = (
+            institution_hints
+            if institutions is None
+            else institutions & institution_hints
+        )
     if institutions is not None and not institutions:
         return []
     statement = (
@@ -301,12 +313,6 @@ async def search_chunk_hits(
 
     vector_weight = float(os.getenv("RAG_VECTOR_WEIGHT", "0.5" if _provider_configured() else "0.3"))
     blended = _blend(vector_scores, lexical_scores, vector_weight)
-    folded_query = query.casefold()
-    institution_hints = {
-        institution
-        for institution in ("IIT", "ISB")
-        if re.search(rf"\b{institution.lower()}\b", folded_query)
-    }
     if institution_hints:
         blended = [
             score * (1.15 if chunk.institution in institution_hints else 0.85)

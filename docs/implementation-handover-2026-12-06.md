@@ -1,12 +1,12 @@
 # SmartCampus AI — Implementation Handover
 
-**Snapshot date:** 2026-12-07
-**Working branch:** `feature/sa-67-agent-policy`
+**Snapshot date:** 2026-12-09
+**Working branch:** `stable-12`
 **Release baseline:** `release/2026-12-06`
 
 This document records the project capabilities, changes, verification, and
-known gaps accumulated on the release baseline and the SA-67 feature branch.
-The historical patch notes remain useful snapshots.
+known gaps on the `stable-12` branch. The historical patch notes remain useful
+snapshots.
 
 ## Project capabilities
 
@@ -35,6 +35,11 @@ request behavior, and architecture boundaries.
 - Added multilingual routing and smoke cases for French, English, Arabizi, and
   Arabic script, plus expected-source recall@4, MRR, three unanswerable cases,
   and six language-diverse prompts for configured provider comparisons.
+- Improved English programme-listing queries by matching English terms to the
+  French catalogue and providing published catalogue records before answer
+  generation. Added retrieval guards for weak vector-only matches and scoped
+  retrieval to an explicitly named institution, including contextual follow-up
+  questions.
 - Added local Ollama chat and embedding support. The Ollama chat path disables
   model thinking; other OpenAI-compatible providers retain their compatible
   chat endpoint.
@@ -180,7 +185,7 @@ documentation or source control.
 
 ## Validation evidence
 
-- Latest backend workflow suite: **44 passing tests** with the default isolated
+- Latest backend workflow suite: **51 passing tests** with the default isolated
   SQLite test setup, including equivalence review and SA-76 recap authorization,
   no-write preview, revalidation, trailing-response parsing, and Ollama
   non-streaming request coverage. Public-site coverage includes consent,
@@ -219,6 +224,48 @@ documentation or source control.
 - Migration/backfill and provider error handling have focused regression
   coverage. `README.md` documents local setup, PostgreSQL test isolation, and
   validation commands.
+- Live Ollama/bge-m3 evaluation against an isolated SQLite copy passed all six
+  retrieval checks: expected-source recall@4 **1.0**, MRR **0.859**, and
+  unanswerable rejection **3/3**. The previously retrieved Australia fishing
+  permit false positive was removed by raising the vector-only confidence
+  threshold from 0.35 to 0.45.
+- A three-turn guest API conversation against local Ollama returned HTTP 201
+  for all turns and cited IIT sources. A contextual IIT deadline follow-up no
+  longer included ISB citations. However, the live French turn still received
+  a partly English answer; French/Arabizi response quality remains unverified
+  and must not be treated as complete based on retrieval metrics alone.
+
+## Backlog audit — 2026-12-09
+
+The Visiora board contains 66 tasks across three sprints. All task records have
+a parent user story and a non-empty task brief. Sprint 1 remains at 11
+`READY_FOR_REVIEW` and 14 `IN_PROGRESS`; all 25 have point estimates and
+submitted proofs. After this audit, Sprint 2 has 21 `READY_FOR_REVIEW` and 7
+`IN_PROGRESS`; the 24 missing estimates are now filled. Sprint 3 has 11
+`READY_FOR_REVIEW` and 2 `IN_PROGRESS`; all 13 tasks now have point estimates
+and owners.
+
+The Sprint 2 tasks kept in progress are SA-63, SA-66, SA-70, SA-71, SA-78,
+SA-79 and SA-80. They still need a broader privacy/security review, adviser and
+candidate validation, evidence-upload and equivalence-scoring requirements,
+or institution-approved interview questions and assessment criteria. The
+Sprint 3 tasks kept in progress are SA-97 (candidate filtering is not
+implemented) and SA-101 (full pilot end-to-end acceptance remains incomplete).
+Newly moved review-ready tasks have implementation notes recorded in the
+board; attach GitHub commit proofs after the current code changes are pushed.
+
+Sprint 3 ownership is balanced across Rabie Baccouch (SA-86/89/90/96), Ahmed
+Raissi (SA-83/84/87/101), and Jihene Kachouri (SA-93/94/97/100/102). The
+current account is a student account, so it can submit work for review but
+cannot give teacher approval or mark tasks `DONE`. No task should be closed
+without reviewer approval.
+
+Repository evidence supports the chat, guest-account linking, catalogue,
+orientation, document lifecycle, agent-policy, pre-registration, and
+appointment workflows. Keep rubric-based interview assessment, equivalence
+matching/scoring, production privacy/security approval, and migration of the
+configured PostgreSQL target open until their institutional inputs and
+deployment approvals are available. See “Remaining work and cautions” below.
 
 ## Remaining work and cautions
 

@@ -85,12 +85,23 @@ Interactive API documentation is at
 ### Optional: use local Ollama models
 
 Ensure Ollama is running (on Windows, start the Ollama app; if it is not already
-running, use `ollama serve` in a separate terminal). Pull the models once:
+running, use `ollama serve` in a separate terminal). If PowerShell says
+`ollama` is not recognized, add its install folder to this terminal's `PATH`
+before pulling the models:
 
 ```powershell
+$ollamaFolder = Join-Path $env:LOCALAPPDATA 'Programs\Ollama'
+if (-not (Test-Path (Join-Path $ollamaFolder 'ollama.exe'))) {
+  throw "Ollama was not found in $ollamaFolder. Install Ollama or update this path."
+}
+$env:Path = "$ollamaFolder;$env:Path"
 ollama pull bge-m3
 ollama pull qwen2.5:3b
 ```
+
+This changes `PATH` only for the current PowerShell session. To use the
+`ollama` command in new terminals, add the same folder to your Windows user
+`Path` environment variable and restart the terminal.
 
 To use Ollama for chat and embeddings, run these commands in terminal 2 before
 the backend startup command above:
